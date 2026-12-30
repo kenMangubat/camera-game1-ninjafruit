@@ -8,6 +8,7 @@ import time
 import pygame
 
 from src import config
+from src.audio import AudioManager
 from src.core.sandbox import SlicingSandbox
 from src.vision import (
     CameraCaptureThread,
@@ -81,18 +82,21 @@ def _draw_pill(
 
 
 def main() -> int:
+    AudioManager.pre_init_mixer()
     pygame.init()
     flags = pygame.SCALED
     fullscreen = False
     screen = pygame.display.set_mode((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), flags)
     pygame.display.set_caption(f"{config.WINDOW_TITLE} — Slicing Sandbox")
     clock = pygame.time.Clock()
+    audio = AudioManager()
+    audio.start_bgm()
 
     font_badge = pygame.font.SysFont(["Bahnschrift", "Segoe UI", "Arial"], 16, bold=True)
     font_mono = pygame.font.SysFont(["Cascadia Mono", "Consolas", "Courier New"], 16, bold=True)
     font_hint = pygame.font.SysFont(["Segoe UI", "Calibri", "Arial"], 18)
     hint = font_hint.render(
-        "Swipe through the fruit    •    Bombs are inactive    |    F11 Fullscreen    |    Esc Quit",
+        "Swipe through the fruit    •    Bombs are inactive    |    M Mute    |    F11 Fullscreen    |    Esc Quit",
         True,
         config.TEXT_PRIMARY,
     )
@@ -138,6 +142,8 @@ def main() -> int:
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_ESCAPE:
                         running = False
+                    elif event.key == pygame.K_m:
+                        audio.toggle_mute()
                     elif event.key == pygame.K_F11:
                         fullscreen = not fullscreen
                         new_flags = pygame.SCALED | (pygame.FULLSCREEN if fullscreen else 0)
@@ -196,6 +202,10 @@ def main() -> int:
 
             # 3. Consume each detection once, then render underneath the blades.
             sandbox.update(dt, swipes)
+            for _ in range(min(sandbox.last_sliced_count, 3)):
+                audio.play_cut()
+            if sandbox.last_combo_count >= config.COMBO_MIN_COUNT:
+                audio.play_combo()
             track_manager.advance_all_slice_segments()
             screen.blit(cached_ar_backdrop, (0, 0))
             trail_surf.fill((0, 0, 0, 0))
@@ -263,6 +273,7 @@ def main() -> int:
         frame_slot.wake()
         camera_thread.join(timeout=1.5)
         tracker_thread.join(timeout=1.5)
+        audio.close()
         pygame.quit()
 
     return 0

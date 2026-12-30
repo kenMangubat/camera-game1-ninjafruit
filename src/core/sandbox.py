@@ -25,6 +25,11 @@ class SlicingSandbox:
         self.particles: list[JuiceParticle] = []
         self.flashes: list[SlashFlash] = []
         self._start_segment = True
+        self.last_sliced_count: int = 0
+        self.last_combo_count: int = 0
+        self._combo_timer: float = 0.0
+        self._combo_count: int = 0
+        self._combo_announced: bool = False
 
     def update(self, dt: float, swipes: list[tuple[Point, Point, float]] | None) -> None:
         """None means a render tick between detections, [] a detection with no hands."""
@@ -46,10 +51,25 @@ class SlicingSandbox:
             target.update(dt, start_segment=self._start_segment)
         self._start_segment = swipes is not None
 
+        self.last_sliced_count = 0
+        self.last_combo_count = 0
+        if self._combo_timer > 0.0:
+            self._combo_timer = max(0.0, self._combo_timer - dt)
+            if self._combo_timer == 0.0:
+                self._combo_count = 0
+                self._combo_announced = False
+
         for start, end, speed in swipes or ():
             for hit in resolve_swipe_hits(start, end, speed, self.targets):
                 if isinstance(hit.target, Fruit):
                     self._slice(hit.target, hit.cut_angle_rad)
+                    self.last_sliced_count += 1
+        if self.last_sliced_count > 0:
+            self._combo_count += self.last_sliced_count
+            self._combo_timer = config.COMBO_WINDOW_S
+            if self._combo_count >= config.COMBO_MIN_COUNT and not self._combo_announced:
+                self._combo_announced = True
+                self.last_combo_count = self._combo_count
         self.targets = [t for t in self.targets if not t.sliced and not t.fallen(bottom + 64)]
 
     def _slice(self, fruit: Fruit, angle: float) -> None:
