@@ -11,7 +11,7 @@ from src.states.base_state import BaseState
 from src.ui.calibration_gate import CalibrationGate
 from src.ui.hover_button import HoverButton, active_dwell_indicator
 from src.ui.hud import draw_sp_hud
-from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle, draw_glass_panel
+from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle
 
 if TYPE_CHECKING:
     from src.app import GameApp
@@ -116,25 +116,6 @@ class PlaySPState(BaseState):
                 reason=self.arena.defeat_reason,
             )
 
-    def _draw_corner_legend(self, screen: pygame.Surface) -> None:
-        sc = self.app.scaler
-        screen_hint = "F11 Windowed" if self.app.fullscreen else "F11 Fullscreen"
-        mute_hint = "M Unmute" if self.app.audio.muted else "M Mute"
-        text = f"Esc Menu   •   {screen_hint}   •   F10 Minimize   •   {mute_hint}"
-        txt_surf = self.app.fonts.pill_label.render(text, True, Colors.TEXT_BRIGHT_SECONDARY)
-        logical_w = int(round((txt_surf.get_width() + sc.px(28)) / sc.scale))
-        p_rect = draw_glass_panel(
-            screen,
-            pygame.Rect(22, config.SCREEN_HEIGHT - 54, logical_w, 36),
-            fill=(10, 17, 32, 152),
-            border=(148, 163, 184, 72),
-            border_width=1,
-            border_radius=18,
-            shadow=False,
-            scaler=sc,
-        )
-        screen.blit(txt_surf, txt_surf.get_rect(center=p_rect.center))
-
     def render(
         self, screen: pygame.Surface, effects_surf: pygame.Surface, now_s: float
     ) -> None:
@@ -158,11 +139,10 @@ class PlaySPState(BaseState):
             )
         screen.blit(effects_surf, (0, 0))
 
-        # Quiet bottom-corner controls
+        # Quiet bottom-right MENU button only (no keyboard-shortcut bar clutter)
         self.menu_button.draw(
             screen, self.app.fonts, scaler=sc, label_font=self.app.fonts.btn_compact
         )
-        self._draw_corner_legend(screen)
 
         if primary is not None:
             dwell_progress, dwell_accent = active_dwell_indicator([self.menu_button])

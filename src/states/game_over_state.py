@@ -230,15 +230,6 @@ class GameOverState(BaseState):
         for btn in self.buttons:
             btn.draw(screen, self.app.fonts, scaler=sc)
 
-        draw_text_crisp(
-            screen,
-            self.app.fonts.pill_label,
-            "Hold index finger 1s to select   •   Esc Main Menu",
-            Colors.TEXT_BRIGHT_SECONDARY,
-            sc.pt((config.SPLIT_X, 650)),
-            anchor="center",
-        )
-
         # Single-hand blade trail & reticle
         primary = self.app.track_manager.get_primary_track()
         if primary is not None:

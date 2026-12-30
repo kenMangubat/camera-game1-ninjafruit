@@ -24,38 +24,36 @@ if TYPE_CHECKING:
 
 
 class MenuState(BaseState):
-    """Hands-free native-resolution frosted-glass Main Menu with 1.0s finger-dwell Bento cards."""
+    """Hands-free native-resolution frosted-glass Main Menu with vertically aligned cards."""
 
     def __init__(self, app: GameApp) -> None:
         super().__init__(app)
+        # Clean centered vertical stack — all 3 cards aligned with equal width & even spacing
         self.buttons: list[HoverButton] = [
             HoverButton(
-                pygame.Rect(330, 278, 620, 114),
+                pygame.Rect(410, 266, 460, 88),
                 label="PLAY",
-                subtitle="Solo Arcade  •  Progressive Waves",
+                subtitle="Single Player",
                 accent_color=Colors.ACCENT_PLAY,
                 icon="play",
-                tech_tag="SOLO",
                 action_id="play",
                 border_radius=22,
             ),
             HoverButton(
-                pygame.Rect(330, 412, 376, 108),
-                label="1V1 DUEL",
-                subtitle="60s Split-Screen Match",
+                pygame.Rect(410, 376, 460, 88),
+                label="1V1",
+                subtitle="Split-Screen Duel",
                 accent_color=Colors.ACCENT_1V1,
                 icon="duel",
-                tech_tag="2 PLAYERS",
                 action_id="1v1",
                 border_radius=22,
             ),
             HoverButton(
-                pygame.Rect(724, 412, 226, 108),
+                pygame.Rect(410, 486, 460, 88),
                 label="EXIT",
-                subtitle="Close Game",
+                subtitle="Quit Game",
                 accent_color=Colors.ACCENT_DANGER,
                 icon="exit",
-                tech_tag="",
                 action_id="exit",
                 border_radius=22,
             ),
@@ -156,57 +154,19 @@ class MenuState(BaseState):
         pygame.draw.circle(screen, dot_col, (cx, cy), sc.px(5, minimum=3))
         screen.blit(label_surf, (p_rect.x + sc.px(38), cy - label_surf.get_height() // 2))
 
-        if not self.app.show_debug_fps:
-            res_w, res_h = screen.get_size()
-            sys_txt = self.app.fonts.pill_label.render(
-                f"AR Mirror  •  {res_h}p 60Hz", True, Colors.TEXT_BRIGHT_SECONDARY
-            )
-            sys_logical_w = max(190, int(round((sys_txt.get_width() + sc.px(36)) / sc.scale)))
-            sys_p_rect = draw_glass_panel(
-                screen,
-                pygame.Rect(config.SCREEN_WIDTH - 28 - sys_logical_w, 22, sys_logical_w, 40),
-                fill=(10, 17, 32, 172),
-                border=(56, 189, 248, 96),
-                border_width=1,
-                border_radius=20,
-                shadow=False,
-                scaler=sc,
-            )
-            screen.blit(sys_txt, sys_txt.get_rect(center=sys_p_rect.center))
-
     def _draw_hero_header(self, screen: pygame.Surface) -> None:
         sc = self.app.scaler
         enter_t = min(1.0, self._elapsed / 0.30)
         lift = (1.0 - ease_out_back(enter_t)) * 16.0
 
-        # Crisp studio eyebrow pill
-        eye_surf = self.app.fonts.eyebrow.render(
-            "OPTICAL HAND-TRACKING ARCADE", True, Colors.HERO_ACCENT_CYAN
-        )
-        eye_logical_w = int(round((eye_surf.get_width() + sc.px(34)) / sc.scale))
-        eye_rect = pygame.Rect(0, 0, eye_logical_w, 30)
-        eye_rect.center = (config.SPLIT_X, int(round(92 + lift)))
-        eye_p_rect = draw_glass_panel(
-            screen,
-            eye_rect,
-            fill=(12, 24, 46, 178),
-            border=(56, 189, 248, 130),
-            border_width=1,
-            border_radius=15,
-            shadow=False,
-            scaler=sc,
-        )
-        screen.blit(eye_surf, eye_surf.get_rect(center=eye_p_rect.center))
-
         # Two-tone razor-sharp Hero Lockup ("ORCHARD " white + "BLADE" electric ice-cyan)
-        # No colored ghost copies -> 100% razor-sharp glyph edges!
         word1 = "ORCHARD "
         word2 = "BLADE"
         w1_surf = self.app.fonts.hero_title.render(word1, True, Colors.TEXT_PRIMARY)
         w2_surf = self.app.fonts.hero_title.render(word2, True, Colors.HERO_ACCENT_CYAN)
         total_w = w1_surf.get_width() + w2_surf.get_width()
         center_x = sc.x(config.SPLIT_X)
-        title_cy = sc.y(152 + lift)
+        title_cy = sc.y(142 + lift)
         start_x = center_x - total_w // 2
         top_y = title_cy - w1_surf.get_height() // 2
         sh_off = sc.px(3, minimum=2)
@@ -221,9 +181,9 @@ class MenuState(BaseState):
         screen.blit(w2_surf, (start_x + w1_surf.get_width(), top_y))
 
         # Clean glowing laser accent line + diamond
-        div_w = sc.px(380)
+        div_w = sc.px(360)
         div_h = sc.px(12, minimum=8)
-        div_cy = sc.y(201 + lift)
+        div_cy = sc.y(192 + lift)
         div_surf = pygame.Surface((div_w, div_h), pygame.SRCALPHA)
         half = div_w // 2 - sc.px(12)
         mid_y = div_h // 2
@@ -242,108 +202,15 @@ class MenuState(BaseState):
         pygame.draw.polygon(div_surf, Colors.TEXT_PRIMARY, diamond)
         screen.blit(div_surf, (center_x - div_w // 2, div_cy - mid_y))
 
-        # High-clarity subtitle in Segoe UI Semibold
         draw_text_crisp(
             screen,
             self.app.fonts.caption,
-            "Slice falling fruit with your finger   •   Defuse bombs with trivia",
+            "Hold your index finger on a button for 1 second",
             Colors.TEXT_BRIGHT_SECONDARY,
-            (center_x, sc.y(228 + lift)),
+            (center_x, sc.y(220 + lift)),
             anchor="center",
             shadow_offset=sc.px(1, minimum=1),
         )
-
-    def _draw_footer_dock(self, screen: pygame.Surface) -> None:
-        sc = self.app.scaler
-        font = self.app.fonts.pill_label
-        key_font = self.app.fonts.eyebrow
-
-        screen_action = "Windowed" if self.app.fullscreen else "Fullscreen"
-        mute_action = "Unmute" if self.app.audio.muted else "Mute"
-        items: list[tuple[str | None, str]] = [
-            (None, "Hold finger 1s to select"),
-            ("F11", screen_action),
-            ("F10", "Minimize"),
-            ("M", mute_action),
-            ("F3", "FPS"),
-            ("Esc", "Quit"),
-        ]
-
-        # Measure structured keycap + label row in physical pixels
-        gap_item = sc.px(18)
-        key_pad_x = sc.px(7)
-        key_pad_y = sc.px(2)
-        key_gap = sc.px(6)
-        rendered: list[tuple[pygame.Surface | None, pygame.Rect | None, pygame.Surface]] = []
-        total_w = 0
-        for idx, (key_txt, desc) in enumerate(items):
-            desc_surf = font.render(
-                desc,
-                True,
-                Colors.TEXT_PRIMARY if key_txt is None else Colors.TEXT_BRIGHT_SECONDARY,
-            )
-            if key_txt is not None:
-                k_surf = key_font.render(key_txt, True, Colors.HERO_ACCENT_CYAN)
-                k_rect = pygame.Rect(
-                    0,
-                    0,
-                    k_surf.get_width() + key_pad_x * 2,
-                    k_surf.get_height() + key_pad_y * 2,
-                )
-                total_w += k_rect.width + key_gap + desc_surf.get_width()
-                rendered.append((k_surf, k_rect, desc_surf))
-            else:
-                total_w += desc_surf.get_width()
-                rendered.append((None, None, desc_surf))
-            if idx < len(items) - 1:
-                total_w += gap_item
-
-        dock_phys_w = total_w + sc.px(44)
-        dock_logical_w = min(1220, int(round(dock_phys_w / sc.scale)))
-        dock_logical = pygame.Rect(0, 0, dock_logical_w, 40)
-        dock_logical.midbottom = (config.SPLIT_X, config.SCREEN_HEIGHT - 20)
-        p_dock = draw_glass_panel(
-            screen,
-            dock_logical,
-            fill=(10, 17, 32, 182),
-            border=(148, 163, 184, 88),
-            border_width=1,
-            border_radius=20,
-            shadow=False,
-            scaler=sc,
-        )
-
-        x = p_dock.centerx - total_w // 2
-        cy = p_dock.centery
-        for idx, (k_surf, k_rect, desc_surf) in enumerate(rendered):
-            if k_surf is not None and k_rect is not None:
-                k_rect.topleft = (x, cy - k_rect.height // 2)
-                pygame.draw.rect(
-                    screen,
-                    (30, 46, 74),
-                    k_rect,
-                    border_radius=sc.px(6, minimum=4),
-                )
-                pygame.draw.rect(
-                    screen,
-                    (56, 189, 248),
-                    k_rect,
-                    width=1,
-                    border_radius=sc.px(6, minimum=4),
-                )
-                screen.blit(k_surf, k_surf.get_rect(center=k_rect.center))
-                x += k_rect.width + key_gap
-            screen.blit(desc_surf, (x, cy - desc_surf.get_height() // 2))
-            x += desc_surf.get_width() + gap_item
-            if idx == 0:
-                sep_x = x - gap_item // 2
-                pygame.draw.line(
-                    screen,
-                    (100, 116, 139),
-                    (sep_x, cy - sc.px(8)),
-                    (sep_x, cy + sc.px(8)),
-                    1,
-                )
 
     def render(
         self, screen: pygame.Surface, effects_surf: pygame.Surface, now_s: float
@@ -356,8 +223,6 @@ class MenuState(BaseState):
 
         for btn in self.buttons:
             btn.draw(screen, self.app.fonts, scaler=sc)
-
-        self._draw_footer_dock(screen)
 
         primary = self.app.track_manager.get_primary_track()
         if primary is not None:
