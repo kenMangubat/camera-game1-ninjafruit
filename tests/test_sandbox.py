@@ -63,26 +63,30 @@ def test_half_impulses_follow_swipe_normal(sandbox, angle):
 
 
 def test_launch_and_apex_limits():
-    spawner = WaveSpawner(VIEWPORT, random.Random(7))
-    for _ in range(50):
-        wave = spawner.launch_wave()
-        assert 3 <= sum(isinstance(t, Fruit) for t in wave) <= 4
-        for body in wave:
-            x, y = body.pos
-            assert 70 <= x <= 1210 and y == 770
-            assert -220 <= body.spin_deg_s <= 220
-            apex_time = -body.velocity[1] / body.gravity
-            body.update(apex_time)
-            assert body.prev_pos == (x, y)
-            assert 110 <= body.pos[1] <= 300
-            assert body.velocity[1] == pytest.approx(0)
-            body.update(apex_time)
-            assert body.pos[1] == pytest.approx(y)
-            assert 70 <= body.pos[0] <= 1210
+    spawner = WaveSpawner(VIEWPORT, random.Random(7), enable_bombs=True)
+    # Tier 1 starts gently (1-2 fruits); Tier 5 ramps up to 3-4 fruits
+    for elapsed, min_f, max_f in ((0.0, 1, 2), (120.0, 3, 4)):
+        spawner.elapsed_s = elapsed
+        for _ in range(25):
+            wave = spawner.launch_wave()
+            assert min_f <= sum(isinstance(t, Fruit) for t in wave) <= max_f
+            for body in wave:
+                x, y = body.pos
+                assert 70 <= x <= 1210 and y == 770
+                assert -220 <= body.spin_deg_s <= 220
+                apex_time = -body.velocity[1] / body.gravity
+                body.update(apex_time)
+                assert body.prev_pos == (x, y)
+                assert 110 <= body.pos[1] <= 300
+                assert body.velocity[1] == pytest.approx(0)
+                body.update(apex_time)
+                assert body.pos[1] == pytest.approx(y)
+                assert 70 <= body.pos[0] <= 1210
 
 
 def test_wave_spawner_scatters_arcs_and_staggers_launches():
     spawner = WaveSpawner(VIEWPORT, random.Random(19))
+    spawner.elapsed_s = 120.0  # Test multi-fruit scatter at Tier 5 (3-4 fruits/wave)
     # Verify individual wave items vary across apex heights and horizontal velocities
     multi_vx_waves = 0
     wide_apex_waves = 0
@@ -99,6 +103,7 @@ def test_wave_spawner_scatters_arcs_and_staggers_launches():
 
     # Verify update(dt) staggers releases instead of dumping all items in 1 frame
     spawner2 = WaveSpawner(VIEWPORT, random.Random(21))
+    spawner2.elapsed_s = 120.0
     first_frame = spawner2.update(1 / 60)
     assert len(first_frame) == 1
     total_released = len(first_frame)

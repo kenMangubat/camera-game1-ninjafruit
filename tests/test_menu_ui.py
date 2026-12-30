@@ -164,10 +164,11 @@ def test_fullscreen_default_toggle_and_minimize_pause(monkeypatch):
         app.step(1 / 60, 1.02)
         assert app.fullscreen is True
 
-        # Switch to play_sp and minimize with F10 -> simulation pauses while minimized
+        # Switch to play_sp (skip 5s calibration to test active gameplay minimize-pause)
         app.change_state("play_sp")
         sp = app.states["play_sp"]
         assert sp.sandbox is not None
+        sp.calibration_gate.skip()
         sp.sandbox.spawner.until_wave = 0.5
         pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F10, mod=0))
         app.step(1 / 60, 1.04)
@@ -202,5 +203,60 @@ def test_hidpi_scaler_and_native_font_scaling():
     h_720 = fonts_720.btn_compact.size("MENU")[1]
     h_1080 = fonts_1080.btn_compact.size("MENU")[1]
     assert h_1080 > h_720 * 1.35
+
+
+def test_five_second_finger_calibration_gate_blocks_until_finger_detected(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+
+    app = GameApp(start_vision=False, start_audio=False)
+    try:
+        app.start()
+        app.change_state("play_sp")
+        sp = app.states["play_sp"]
+        gate = sp.calibration_gate
+        assert gate.is_complete is False
+        assert gate.display_second == 5
+
+        # 1. Run 8 full seconds WITHOUT any finger -> game must NOT start!
+        now = 1.0
+        for _ in range(8 * 60):
+            now += 1 / 60
+            app.step(1 / 60, now)
+        assert gate.is_complete is False
+        assert gate.calibrated_s == 0.0
+        assert gate.display_second == 5
+        assert sp.sandbox.targets == []
+
+        # 2. Show finger for ~2.2 seconds -> calibrates to ~44%, displays 3s left
+        for i in range(132):
+            now += 1 / 60
+            app.track_manager.update_detections([(600.0 + (i % 5) * 0.6, 360.0)], now)
+            app.step(1 / 60, now)
+        assert gate.is_complete is False
+        assert 2.1 < gate.calibrated_s < 2.3
+        assert gate.display_second == 3
+        saved_progress = gate.calibrated_s
+
+        # 3. Hide finger for 3 seconds -> countdown pauses and still refuses to start
+        for _ in range(180):
+            now += 1 / 60
+            app.track_manager.update_detections([], now)
+            app.step(1 / 60, now)
+        assert gate.is_complete is False
+        assert gate.has_finger is False
+        assert gate.calibrated_s == pytest.approx(saved_progress, abs=0.06)
+        assert sp.sandbox.targets == []
+
+        # 4. Return finger for remaining ~2.9 seconds -> completes 5s calibration & launches fruit!
+        for i in range(180):
+            now += 1 / 60
+            app.track_manager.update_detections([(620.0 + (i % 4) * 0.8, 350.0)], now)
+            app.step(1 / 60, now)
+        assert gate.is_complete is True
+        assert len(sp.sandbox.targets) >= 1
+    finally:
+        app.shutdown()
+
 
 

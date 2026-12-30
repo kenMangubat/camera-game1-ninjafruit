@@ -1,4 +1,4 @@
-"""Single-player gameplay state. Phase 5 sandbox stub; replaced with full PlayerArena in Task 7."""
+"""Single-player gameplay state with 5s finger calibration, Score HUD, 3 Lives, and Game Over."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -6,9 +6,11 @@ from typing import TYPE_CHECKING
 import pygame
 
 from src import config
-from src.core.sandbox import SlicingSandbox
+from src.core.arena import PlayerArena
 from src.states.base_state import BaseState
+from src.ui.calibration_gate import CalibrationGate
 from src.ui.hover_button import HoverButton, active_dwell_indicator
+from src.ui.hud import draw_sp_hud
 from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle, draw_glass_panel
 
 if TYPE_CHECKING:
@@ -16,12 +18,12 @@ if TYPE_CHECKING:
 
 
 class PlaySPState(BaseState):
-    """Temporary Phase 5 sandbox play state (replaced by PlayerArena + HUD in Task 7)."""
+    """Single-Player arcade mode: 5s calibration -> progressive waves, per-fruit score & 3 lives."""
 
     def __init__(self, app: GameApp) -> None:
         super().__init__(app)
-        self.sandbox: SlicingSandbox | None = None
-        # Compact, razor-sharp frosted pill tucked flush into the bottom-right corner
+        self.arena: PlayerArena | None = None
+        self.calibration_gate = CalibrationGate()
         self.menu_button = HoverButton(
             pygame.Rect(config.SCREEN_WIDTH - 150, config.SCREEN_HEIGHT - 58, 128, 42),
             label="MENU",
@@ -33,15 +35,23 @@ class PlaySPState(BaseState):
             hysteresis_px=6,
         )
 
+    @property
+    def sandbox(self) -> PlayerArena | None:
+        """Backwards-compatible alias for existing minimize/calibration tests."""
+        return self.arena
+
     def on_display_resize(self) -> None:
-        if self.sandbox is not None:
-            self.sandbox.sprites = self.app.sprites
+        if self.arena is not None:
+            self.arena.sprites = self.app.sprites
 
     def on_enter(self, **kwargs) -> None:
-        self.sandbox = SlicingSandbox(
+        self.arena = PlayerArena(
             pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT),
             sprites=self.app.sprites,
+            max_lives=config.SP_START_LIVES,
+            enable_bombs=False,  # Bombs & 10s trivia modal unlock in Phase 8
         )
+        self.calibration_gate.reset()
         self.menu_button.reset()
         self.app.audio.set_bgm_ducked(False)
 
@@ -50,8 +60,7 @@ class PlaySPState(BaseState):
             self.app.change_state("menu")
 
     def update(self, dt: float, now_s: float, has_new_det: bool) -> None:
-        assert self.sandbox is not None
-        # Strict Single-Player rule: ONLY ONE active primary finger can hover or slice
+        assert self.arena is not None
         primary = self.app.track_manager.get_primary_track()
         finger_pos = (primary.display_pos or primary.smooth_pos) if primary is not None else None
 
@@ -64,17 +73,48 @@ class PlaySPState(BaseState):
             self.app.change_state("menu")
             return
 
+        # 5-second finger detection & tracker calibration gate
+        ready = self.calibration_gate.update(dt, primary, now_s, self.app.track_manager)
+        if self.calibration_gate.just_ticked_second:
+            self.app.audio.play_quiz_tick()
+        if self.calibration_gate.just_completed:
+            self.app.audio.play_button_confirm()
+            self.app.track_manager.reset_all_slice_segments()
+            return
+        if not ready:
+            return
+
         swipes = None
         if has_new_det:
             if primary is not None and primary.last_seen_s == now_s:
                 swipes = [(primary.prev_slice_pos, primary.smooth_pos, primary.speed_px_s)]
             else:
                 swipes = []
-        self.sandbox.update(dt, swipes)
-        for _ in range(min(self.sandbox.last_sliced_count, 3)):
+
+        prev_best = self.app.high_score
+        self.arena.update(dt, swipes)
+
+        for _ in range(min(self.arena.last_sliced_count, 3)):
             self.app.audio.play_cut()
-        if self.sandbox.last_combo_count >= config.COMBO_MIN_COUNT:
+        if self.arena.last_combo_count >= config.COMBO_MIN_COUNT:
             self.app.audio.play_combo()
+        if self.arena.last_missed_count > 0:
+            if self.arena.lives == 0:
+                self.app.audio.play_quiz_wrong()
+            else:
+                self.app.audio.play_quiz_tick()
+
+        if self.arena.is_eliminated:
+            self.app.high_score = max(self.app.high_score, self.arena.score)
+            self.app.change_state(
+                "game_over",
+                score=self.arena.score,
+                previous_best=prev_best,
+                fruits_sliced=self.arena.fruits_sliced,
+                max_combo=self.arena.max_combo,
+                tier=self.arena.tier,
+                reason=self.arena.defeat_reason,
+            )
 
     def _draw_corner_legend(self, screen: pygame.Surface) -> None:
         sc = self.app.scaler
@@ -98,11 +138,19 @@ class PlaySPState(BaseState):
     def render(
         self, screen: pygame.Surface, effects_surf: pygame.Surface, now_s: float
     ) -> None:
-        assert self.sandbox is not None
+        assert self.arena is not None
         sc = self.app.scaler
-        self.sandbox.draw(screen, effects_surf, now_s, scaler=sc)
 
-        # Render strictly ONE primary finger blade + animated circle tail in Single-Player
+        if self.calibration_gate.is_complete:
+            self.arena.draw(screen, effects_surf, self.app.fonts, now_s, scaler=sc)
+
+        # Top Score & 3-Lives HUD cards
+        draw_sp_hud(screen, self.app.fonts, self.arena, self.app.high_score, scaler=sc)
+
+        # 5-second Calibration card (or brief 'SLICE!' burst)
+        self.calibration_gate.draw(screen, self.app.fonts, now_s, scaler=sc)
+
+        # Single-hand blade trail
         primary = self.app.track_manager.get_primary_track()
         if primary is not None:
             draw_blade_trail(
@@ -110,7 +158,7 @@ class PlaySPState(BaseState):
             )
         screen.blit(effects_surf, (0, 0))
 
-        # Crisp, unobtrusive bottom-corner controls at native 1:1 monitor resolution
+        # Quiet bottom-corner controls
         self.menu_button.draw(
             screen, self.app.fonts, scaler=sc, label_font=self.app.fonts.btn_compact
         )

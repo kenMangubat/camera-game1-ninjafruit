@@ -78,6 +78,10 @@ POST_QUIZ_BOMB_GRACE_S = 0.75
 QUIZ_RESUME_BEAT_S = 0.45
 QUIZ_FAIL_REVEAL_S = 0.90
 
+CALIBRATION_DURATION_S = 5.0
+CALIBRATION_FLICKER_GRACE_S = 0.25
+CALIBRATION_GO_BANNER_S = 0.40
+
 # ---------------------------------------------------------------------------
 # Gameplay Physics & Scoring
 # ---------------------------------------------------------------------------

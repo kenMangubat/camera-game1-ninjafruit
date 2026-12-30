@@ -176,10 +176,20 @@ class FingerTrackManager:
         self._next_id: int = 1
         self._tracks: dict[int, FingerTrack] = {}
         self._last_det_s: float | None = None
+        self._smooth_speed_low: float = config.SMOOTH_SPEED_LOW
 
         self._primary_id: int | None = None
         self._p1_id: int | None = None
         self._p2_id: int | None = None
+
+    @property
+    def smooth_speed_low(self) -> float:
+        return self._smooth_speed_low
+
+    def apply_calibrated_noise_floor(self, resting_speed_px_s: float) -> None:
+        """Tune low-speed jitter deadband from measured 5-second calibration samples."""
+        tuned = max(50.0, min(135.0, resting_speed_px_s * 1.35 + 35.0))
+        self._smooth_speed_low = tuned
 
     @property
     def single_hand_mode(self) -> bool:
@@ -265,9 +275,8 @@ class FingerTrackManager:
             delta = math.hypot(rx - sx, ry - sy)
             speed = delta / dt_det
 
-            t_blend = (speed - config.SMOOTH_SPEED_LOW) / (
-                config.SMOOTH_SPEED_HIGH - config.SMOOTH_SPEED_LOW
-            )
+            denom = max(60.0, config.SMOOTH_SPEED_HIGH - self._smooth_speed_low)
+            t_blend = (speed - self._smooth_speed_low) / denom
             alpha = config.SMOOTH_ALPHA_MIN + (
                 config.SMOOTH_ALPHA_MAX - config.SMOOTH_ALPHA_MIN
             ) * max(0.0, min(1.0, t_blend))

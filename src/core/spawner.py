@@ -1,4 +1,4 @@
-"""Ballistic scattered fruit & bomb launches with staggered timing."""
+"""Progressive ballistic fruit & bomb wave spawner with gentle early pacing."""
 from __future__ import annotations
 
 import math
@@ -11,16 +11,50 @@ from src.core.entities import Bomb, Fruit, FRUIT_RADII
 
 
 class WaveSpawner:
-    """Launches fruits & bombs from varied launch points, heights, arcs, and staggered delays."""
+    """Launches scattered fruits with progressive 5-tier pacing so early play is never overwhelming."""
 
-    def __init__(self, viewport: pygame.Rect, rng: random.Random | None = None) -> None:
+    def __init__(
+        self,
+        viewport: pygame.Rect,
+        rng: random.Random | None = None,
+        *,
+        enable_bombs: bool = False,
+    ) -> None:
         self.viewport = viewport
         self.rng = rng or random.Random()
+        self.enable_bombs = enable_bombs
+        self.elapsed_s: float = 0.0
         self.until_wave: float = 0.0
         self._pending: list[tuple[float, Fruit | Bomb]] = []
 
-    def update(self, dt: float) -> list[Fruit | Bomb]:
-        """Release any staggered entities whose delay expired and schedule new waves."""
+    @property
+    def tier(self) -> int:
+        if self.elapsed_s < 20.0:
+            return 1
+        if self.elapsed_s < 45.0:
+            return 2
+        if self.elapsed_s < 75.0:
+            return 3
+        if self.elapsed_s < 110.0:
+            return 4
+        return 5
+
+    def _tier_params(self) -> tuple[tuple[int, ...], tuple[float, float], float, float, int]:
+        """Return (fruit_count_choices, interval_range_s, gravity_scale, bomb_prob, max_active)."""
+        t = self.tier
+        if t == 1:
+            return ((1, 1, 1, 2), (2.15, 2.65), 0.90, 0.12, 3)
+        if t == 2:
+            return ((1, 2, 2), (1.85, 2.30), 0.96, 0.18, 4)
+        if t == 3:
+            return ((2, 2, 3), (1.60, 2.00), 1.02, 0.24, 5)
+        if t == 4:
+            return ((2, 3, 3, 4), (1.45, 1.80), 1.08, 0.28, 6)
+        return ((3, 3, 4), (1.30, 1.65), 1.15, 0.34, 7)
+
+    def update(self, dt: float, active_target_count: int = 0) -> list[Fruit | Bomb]:
+        """Advance difficulty clock, release staggered items, and schedule next wave."""
+        self.elapsed_s += dt
         released: list[Fruit | Bomb] = []
 
         if self._pending:
@@ -33,38 +67,48 @@ class WaveSpawner:
                     still_waiting.append((delay, entity))
             self._pending = still_waiting
 
+        _, interval_range, _, _, max_active = self._tier_params()
         self.until_wave -= dt
         if self.until_wave <= 0.0:
-            self.until_wave += self.rng.uniform(1.30, 1.85)
+            # Avoid crowding the playfield if several fruits are still airborne
+            if active_target_count + len(self._pending) >= max_active:
+                self.until_wave = 0.25
+                return released
+
+            self.until_wave = self.rng.uniform(*interval_range)
             wave = self.launch_wave()
-            # Stagger individual launches across 0.0s .. ~0.60s so fruits never rise as a flat row.
             delay_cursor = 0.0
             for idx, entity in enumerate(wave):
                 if idx == 0:
                     released.append(entity)
                 else:
-                    # Mix occasional close pairs (for combos) with wider organic pauses
-                    delay_cursor += self.rng.uniform(0.08, 0.28)
+                    delay_cursor += self.rng.uniform(0.18, 0.38)
                     self._pending.append((delay_cursor, entity))
 
         return released
 
-    def launch_wave(self) -> list[Fruit | Bomb]:
-        """Generate a varied wave of 3-4 fruits (plus optional bomb) with independent arcs."""
+    def launch_wave(self, count_override: int | None = None) -> list[Fruit | Bomb]:
+        """Generate a wave of scattered fruits (and optional bomb) with independent arcs."""
         rng = self.rng
-        kinds = rng.sample(list(FRUIT_RADII), rng.randint(3, 4))
-        if rng.random() < 0.22:
+        count_choices, _, grav_scale, bomb_prob, _ = self._tier_params()
+        fruit_count = count_override if count_override is not None else rng.choice(count_choices)
+        all_kinds = list(FRUIT_RADII)
+        kinds = [rng.choice(all_kinds) for _ in range(fruit_count)]
+        if fruit_count <= len(all_kinds):
+            kinds = rng.sample(all_kinds, fruit_count)
+
+        if self.enable_bombs and rng.random() < bomb_prob:
             kinds.insert(rng.randint(0, len(kinds)), "bomb")
 
         left = self.viewport.left + 70
         right = self.viewport.right - 70
         span = max(1.0, float(right - left))
         y = float(self.viewport.bottom + 50)
+        gravity = config.BASE_GRAVITY * grav_scale
 
-        # Pick well-distributed random launch X positions anywhere across the viewport
-        # without enforcing a rigid grid spacing.
+        # Independent horizontal launch points across the full width
         launch_xs: list[float] = []
-        min_sep = min(85.0, span / (len(kinds) + 1))
+        min_sep = min(95.0, span / (len(kinds) + 1))
         for _ in kinds:
             chosen_x = rng.uniform(left, right)
             for _attempt in range(8):
@@ -75,11 +119,10 @@ class WaveSpawner:
             launch_xs.append(chosen_x)
         rng.shuffle(launch_xs)
 
-        # Choose varied apex heights across the entire vertical band [110, 300]
-        # so simultaneously airborne fruits sit at distinct elevations.
+        # Distinct apex heights within [115..292] so fruits never align in a flat row
         band_low = self.viewport.top + 115.0
         band_high = self.viewport.top + 292.0
-        slice_h = (band_high - band_low) / len(kinds)
+        slice_h = (band_high - band_low) / max(1, len(kinds))
         apex_ys = [
             rng.uniform(band_low + i * slice_h, band_low + (i + 1) * slice_h)
             for i in range(len(kinds))
@@ -88,23 +131,20 @@ class WaveSpawner:
 
         wave: list[Fruit | Bomb] = []
         for kind, start_x, apex_y in zip(kinds, launch_xs, apex_ys):
-            # Allow wide criss-crossing arcs across the viewport while keeping landing inside [left, right]
             mid_x = (left + right) * 0.5
             if start_x < mid_x:
-                # Left-side launch can arc gently or sweep far across to the right
-                end_x = rng.uniform(max(left, start_x - 180.0), right)
+                end_x = rng.uniform(max(left, start_x - 160.0), right)
             else:
-                # Right-side launch can arc gently or sweep far across to the left
-                end_x = rng.uniform(left, min(right, start_x + 180.0))
+                end_x = rng.uniform(left, min(right, start_x + 160.0))
 
             height = y - apex_y
-            vy = -math.sqrt(2.0 * config.BASE_GRAVITY * height)
-            flight_time = -2.0 * vy / config.BASE_GRAVITY
+            vy = -math.sqrt(2.0 * gravity * height)
+            flight_time = -2.0 * vy / gravity
             vx = (end_x - start_x) / flight_time
             pos = (start_x, y)
 
             if kind == "bomb":
-                wave.append(Bomb(pos, (vx, vy)))
+                wave.append(Bomb(pos, (vx, vy), gravity=gravity))
             else:
                 wave.append(
                     Fruit(
@@ -112,6 +152,7 @@ class WaveSpawner:
                         (vx, vy),
                         angle_deg=rng.uniform(-45.0, 45.0),
                         spin_deg_s=rng.uniform(-220.0, 220.0),
+                        gravity=gravity,
                         kind=kind,
                     )
                 )

@@ -9,7 +9,7 @@ import pygame
 
 from src import config
 from src.audio import AudioManager
-from src.states import BaseState, MenuState, Play1v1State, PlaySPState
+from src.states import BaseState, GameOverState, MenuState, Play1v1State, PlaySPState
 from src.ui.art_baker import bake_sprites
 from src.ui.theme import (
     Colors,
@@ -107,6 +107,7 @@ class GameApp:
             "menu": MenuState(self),
             "play_sp": PlaySPState(self),
             "play_1v1": Play1v1State(self),
+            "game_over": GameOverState(self),
         }
 
     def _open_surface(self, fullscreen: bool) -> pygame.Surface:

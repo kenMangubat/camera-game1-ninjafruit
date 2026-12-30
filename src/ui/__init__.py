@@ -1,4 +1,5 @@
 """Rendering helpers and widgets."""
+from src.ui.calibration_gate import CalibrationGate
 from src.ui.hover_button import HoverButton, active_dwell_indicator
 from src.ui.theme import (
     Colors,

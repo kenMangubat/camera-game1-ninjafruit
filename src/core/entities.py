@@ -94,6 +94,27 @@ class SlashFlash:
     lifetime: float = 0.14
 
 
+@dataclass(slots=True)
+class FloatingPopup:
+    """Floating '+10' or '3x COMBO! +10' score callout spawned at the cut location."""
+
+    pos: Point
+    text: str
+    color: tuple[int, int, int]
+    is_combo: bool = False
+    age: float = 0.0
+    lifetime: float = 0.80
+
+
+@dataclass(slots=True)
+class MissedMarker:
+    """Bottom-edge warning callout ('-1 LIFE') when an unsliced fruit falls off screen."""
+
+    pos: Point
+    age: float = 0.0
+    lifetime: float = 0.90
+
+
 def make_halves(
     fruit: Fruit, cut_angle_rad: float, sprites: tuple[pygame.Surface, pygame.Surface]
 ) -> list[SlicedHalf]:
