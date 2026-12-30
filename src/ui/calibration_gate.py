@@ -101,8 +101,9 @@ class CalibrationGate:
                 self._go_timer = max(0.0, self._go_timer - dt)
             return True
 
+        freshness = track_manager.freshness_s if track_manager is not None else 0.05
         fresh_finger = track is not None and track.observed and (
-            now_s <= 0.0 or (now_s - track.last_seen_s) <= 0.05
+            now_s <= 0.0 or (now_s - track.last_seen_s) <= freshness
         )
         if fresh_finger and track is not None:
             self.has_finger = True

@@ -16,6 +16,8 @@ DATA_DIR = ROOT_DIR / "data"
 
 HAND_MODEL_PATH = MODELS_DIR / "hand_landmarker.task"
 QUESTIONS_PATH = DATA_DIR / "questions.json"
+FINGER_PROFILE_PATH = DATA_DIR / "finger_profile.json"
+FINGER_PROGRESS_PATH = DATA_DIR / "finger_training.json"
 
 # ---------------------------------------------------------------------------
 # Display & Main Loop

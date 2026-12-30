@@ -5,3 +5,5 @@ __pycache__/
 assets/models/*.task
 # Generated sounds can be rebuilt with scripts/setup_assets.py
 assets/sounds/*.wav
+# Local fingertip training summaries and fitted profile
+data/finger_*.json*

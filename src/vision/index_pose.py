@@ -47,7 +47,7 @@ def _teacher(points: Sequence[Point], values: Features) -> bool:
 class IndexPoseModel:
     """Two-class nearest-centroid model. Fresh MediaPipe tips always take priority."""
 
-    def __init__(self) -> None:
+    def __init__(self, profile=None) -> None:
         self.centers: dict[bool, Features] = {}
         self.counts = {False: 0, True: 0}
         self.calibration_samples = 0
@@ -55,6 +55,10 @@ class IndexPoseModel:
             sample = features(pose)
             assert sample is not None
             self._fit(label, sample)
+        if profile is not None:
+            self.centers = {True: profile.pointing, False: profile.folded}
+            # Preserve the guided model while allowing small warmup adjustments.
+            self.counts = {True: 480, False: 6}
 
     def _fit(self, label: bool, sample: Features) -> None:
         self.counts[label] += 1

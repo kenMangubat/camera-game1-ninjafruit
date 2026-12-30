@@ -7,6 +7,7 @@ import math
 from typing import Sequence
 
 from src import config
+from src.vision.personalization import FingerProfile
 
 
 @dataclass
@@ -226,10 +227,17 @@ class FingerTrackManager:
         self._tracks: dict[int, FingerTrack] = {}
         self._last_det_s: float | None = None
         self._smooth_speed_low: float = config.SMOOTH_SPEED_LOW
+        self.set_profile(None)
 
         self._primary_id: int | None = None
         self._p1_id: int | None = None
         self._p2_id: int | None = None
+
+    def set_profile(self, profile: FingerProfile | None) -> None:
+        self._hold_alpha = profile.hold_alpha if profile else config.SMOOTH_ALPHA_MIN
+        self._lead = profile.lead if profile else 0.58
+        self._recovery_s = profile.recovery_s if profile else config.SWIPE_RECOVERY_S
+        self.freshness_s = profile.freshness_s if profile else 0.05
 
     @property
     def smooth_speed_low(self) -> float:
@@ -331,13 +339,13 @@ class FingerTrackManager:
 
             denom = max(60.0, config.SMOOTH_SPEED_HIGH - self._smooth_speed_low)
             t_blend = (speed - self._smooth_speed_low) / denom
-            alpha = config.SMOOTH_ALPHA_MIN + (
-                config.SMOOTH_ALPHA_MAX - config.SMOOTH_ALPHA_MIN
+            alpha = self._hold_alpha + (
+                config.SMOOTH_ALPHA_MAX - self._hold_alpha
             ) * max(0.0, min(1.0, t_blend))
 
             track.raw_pos = (rx, ry)
             continuous = track.observed and track.last_seen_s == previous_det_s
-            recent = max(elapsed, now_s - track.last_seen_s) <= config.SWIPE_RECOVERY_S
+            recent = max(elapsed, now_s - track.last_seen_s) <= self._recovery_s
             matched_motion = self._single_hand_mode and track.follows_motion((rx, ry), elapsed)
             if recent and (continuous or matched_motion):
                 new_sx = sx + alpha * (rx - sx)
@@ -416,7 +424,7 @@ class FingerTrackManager:
         """Expire stale tracks, advance 60Hz display prediction & animate circle tail orbs."""
         expired = []
         for tid, track in self._tracks.items():
-            timeout = self._lost_timeout_s
+            timeout = max(self._lost_timeout_s, self._recovery_s) if self._single_hand_mode else self._lost_timeout_s
             if self._single_hand_mode and track.speed_px_s >= config.SWIPE_MIN_SPEED:
                 # Keep the blade visible longer than the interval allowed for cutting.
                 timeout = max(timeout, config.SWIPE_DISPLAY_GRACE_S)
@@ -440,13 +448,13 @@ class FingerTrackManager:
             if dt > 0.0:
                 since_det = now_s - track.last_seen_s
                 # Smooth 60Hz velocity dead-reckoning between 30Hz camera frames (capped to 1 cam interval)
-                if self._single_hand_mode and (not track.observed or since_det > 0.05):
+                if self._single_hand_mode and (not track.observed or since_det > self.freshness_s):
                     track.observed = False
                     track.predict_gap(since_det, dt)
                 elif 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
                     lead_dt = min(dt, 0.020)
-                    dx = track.velocity[0] * lead_dt * 0.58
-                    dy = track.velocity[1] * lead_dt * 0.58
+                    dx = track.velocity[0] * lead_dt * self._lead
+                    dy = track.velocity[1] * lead_dt * self._lead
                     step_mag = math.hypot(dx, dy)
                     if step_mag > 42.0:
                         s = 42.0 / step_mag

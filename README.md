@@ -40,17 +40,32 @@ Launch the game with this command on each run.
 | Hold over PLAY or MENU | Select after one second. Brief detection gaps pause progress for up to 160 ms. MENU is at the top center during play. |
 | Swipe across fruit | Slice one or more fruits. Holding still won't cut them. |
 | `M` | Mute or restore audio |
+| `T` on the main menu | Open the personal finger trainer |
 | `F3` | Show frame rates, index tracking status and calibration sample count |
 | `F11` | Toggle fullscreen |
 | `Esc` | Return to the menu during play or quit from the menu |
 
 Try sweeping across three fruits near the top of their arcs to hear the combo chime. If no audio device is available, the game can run silently.
 
+### Personal finger training
+
+From the main menu press **T**, or launch the trainer directly with `.venv\Scripts\python.exe main.py --train`. Keep one hand and its wrist visible at your normal playing distance. Press **Space** to begin.
+
+1. **10 holds** — Point inside each cyan ring and stay there until it fills.
+2. **6 fists** — Open your hand, then close it when prompted. Repeat with slightly different hand angles.
+3. **30 swipes** — Place the white dot inside START. On GO, swipe to the gold target and finish inside it. The three rounds progress from smooth to quick to fast.
+
+Only fresh camera detections count. **Space** pauses or resumes. **R** repeats the previous accepted gesture. **Esc** exits with progress saved. Press **N** while paused to discard the unfinished run and start over.
+
+After 46 gestures the trainer fits your index pose classifier, hold smoothing, swipe recovery window and cursor prediction. It checks prediction on held-out swipes and retains the default prediction setting if the fit performs worse. The pose score measures how well gesture summaries separate pointing from fists. It does not measure how many fruits the camera will catch.
+
+The game keeps per-gesture measurements in `data/finger_training.json` until training succeeds. It saves the fitted profile and aggregate results in `data/finger_profile.json` and loads them automatically on startup. Both files are excluded from Git. No photos, video or full finger paths are stored. To restore defaults, close the game and rename the profile file.
+
 ### Calibrating fast swipes
 
-Choose **PLAY** and keep your index finger straight, with your wrist in view. Sweep slowly from side to side during the five-second countdown. Each new run fits a small pose classifier to your hand, starting from four example poses from AI Finger Counter. The game keeps the calibration in memory and saves no video or hand measurements. MediaPipe's underlying hand detector stays unchanged.
+Choose **PLAY** and keep your index finger straight, with your wrist in view. Sweep slowly from side to side during the five-second countdown. This short warmup adjusts the active profile in memory. Without a saved profile, the game starts from four example poses from AI Finger Counter. MediaPipe's underlying hand detector stays unchanged.
 
-Press **F3** to check that the calibration count increases. **LIVE** means MediaPipe sees your fingertip. **IMAGE MATCH** and **PREDICTING** help the blade stay visible during brief gaps. A recovered cut requires the finger to return along a consistent path within 120 ms. Try brighter lighting to reduce motion blur.
+Press **F3** to check that the calibration count increases. **LIVE** means MediaPipe sees your fingertip. **IMAGE MATCH** and **PREDICTING** help the blade stay visible during brief gaps. The game checks motion continuity for 120 ms by default, up to 180 ms with a personal profile. For longer gaps up to 650 ms, personal tracking can also confirm a swipe if two measured extended-finger positions and intervening camera motion agree. It checks low-resolution frames in memory and discards them. Try brighter lighting to reduce motion blur.
 
 If the game loses your finger, fruit stops moving until tracking returns. After a tracking pause of at least 120 ms, fruit that falls during the first 0.35 seconds back costs no lives and earns no points. The bomb quiz still has its own 10-second deadline.
 

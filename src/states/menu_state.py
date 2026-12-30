@@ -75,6 +75,8 @@ class MenuState(BaseState):
             btn.reset()
 
     def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_t:
+            self.app.change_state("training")
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             self.app.request_quit()
 
@@ -220,6 +222,11 @@ class MenuState(BaseState):
 
         self._draw_top_bar(screen, now_s)
         self._draw_hero_header(screen)
+        draw_text_crisp(
+            screen, self.app.fonts.caption,
+            "Personal profile active   /   T to retrain" if self.app.profile else "T   /   Train finger tracking",
+            Colors.TEXT_BRIGHT_SECONDARY, sc.pt((640, 638)), anchor="center",
+        )
 
         for btn in self.buttons:
             btn.draw(screen, self.app.fonts, scaler=sc)

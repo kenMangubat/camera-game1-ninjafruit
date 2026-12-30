@@ -13,6 +13,8 @@ from mediapipe.tasks.python import vision as mp_vision
 
 from src import config
 from src.vision.camera_thread import LatestFrameSlot
+from src.vision.index_pose import Features
+from src.vision.personalization import FingerProfile
 from src.vision.swipe_recovery import SwipeRecovery
 
 
@@ -26,6 +28,8 @@ class LandmarksSnapshot:
     frame_height: int
     recovery_norm: tuple[float, float] | None = None
     calibration_samples: int = 0
+    pose_features: Features | None = None
+    confirmed_from_ns: int | None = None
 
 
 class LatestLandmarksSlot:
@@ -62,6 +66,7 @@ class HandTrackerThread(threading.Thread):
         stop_event: threading.Event,
         model_path: Path = config.HAND_MODEL_PATH,
         num_hands: int = config.MP_SINGLE_HANDS,
+        profile: FingerProfile | None = None,
     ) -> None:
         super().__init__(name="HandTrackerThread", daemon=True)
         self._frame_slot = frame_slot
@@ -76,6 +81,11 @@ class HandTrackerThread(threading.Thread):
         self._last_timestamp_ms: int = 0
         self._det_seq: int = 0
         self._calibrating = threading.Event()
+        self._profile = profile
+
+    def set_profile(self, profile: FingerProfile) -> None:
+        with self._meta_lock:
+            self._profile = profile
 
     def set_calibrating(self, enabled: bool) -> None:
         """Allow only the single-player warmup to fit the player's pose."""
@@ -139,7 +149,7 @@ class HandTrackerThread(threading.Thread):
             return
 
         last_frame_seq = 0
-        recovery = SwipeRecovery()
+        recovery = SwipeRecovery(self._profile)
         had_tip = False
         fps_window_start = time.perf_counter()
         fps_frames = 0
@@ -147,13 +157,17 @@ class HandTrackerThread(threading.Thread):
         try:
             while not self._stop_event.is_set():
                 desired_hands = self.max_hands
+                with self._meta_lock:
+                    profile = self._profile
+                if profile is not recovery.profile:
+                    recovery = SwipeRecovery(profile)
                 if desired_hands != active_hands:
                     try:
                         landmarker.close()
                     except Exception:
                         pass
                     active_hands = desired_hands
-                    recovery = SwipeRecovery()
+                    recovery = SwipeRecovery(profile)
                     had_tip = False
                     landmarker = self._create_landmarker(active_hands)
 
@@ -184,12 +198,13 @@ class HandTrackerThread(threading.Thread):
                             tips.append((float(tip.x), float(tip.y)))
 
                 recovered = None
+                pose = None
                 had_tip = bool(tips)
                 if active_hands == 1:
                     if tips:
                         worlds = result.hand_world_landmarks
-                        recovery.observe(frame, result.hand_landmarks[0], worlds[0] if worlds else (),
-                                         self._calibrating.is_set())
+                        pose = recovery.observe(frame, result.hand_landmarks[0], worlds[0] if worlds else (),
+                                                self._calibrating.is_set())
                     else:
                         recovered = recovery.locate(frame)
 
@@ -204,6 +219,8 @@ class HandTrackerThread(threading.Thread):
                         frame_height=frame.height,
                         recovery_norm=recovered,
                         calibration_samples=recovery.pose.calibration_samples,
+                        pose_features=pose,
+                        confirmed_from_ns=recovery.confirmed_from_ns if tips else None,
                     )
                 )
 

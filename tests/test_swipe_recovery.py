@@ -10,6 +10,7 @@ from src.core.entities import Fruit
 from src.vision.camera_thread import FrameSnapshot
 from src.vision.finger_tracks import FingerTrackManager
 from src.vision.index_pose import EXAMPLES, JOINTS, IndexPoseModel
+from src.vision.personalization import FingerProfile
 from src.vision.swipe_recovery import SwipeRecovery
 from src.vision.tracker_thread import LandmarksSnapshot
 
@@ -57,6 +58,41 @@ def test_match_large_blurred_motion_but_reject_ambiguity_and_expiry():
     assert recovery.locate(_frame([], 99)) is None
     assert recovery.locate(_frame([400], 250)) is None
     assert recovery.anchor is None
+
+
+@pytest.mark.parametrize("motion,expected", [
+    ([225, 270, 330, 390, 440], 10),
+    ([None] * 5, 0),
+    ([390, 390, 390, 390, 390], 0),
+])
+def test_personal_profile_recovers_only_supported_400ms_crossings(game, motion, expected):
+    model = IndexPoseModel()
+    profile = FingerProfile(model.centers[True], model.centers[False], 0.3, 0.4, 0.18, 0.10)
+    recovery = SwipeRecovery(profile)
+    game.apply_profile(profile)
+    game.change_state("play_sp")
+    sp = game.active_state
+    sp.calibration_gate.skip()
+    sp.arena.spawner.until_wave = 99
+    sp.arena.targets = [Fruit((660, 140), (0, 0), kind="melon", gravity=0)]
+    for i, x in enumerate([180, *motion, 480]):
+        frame = _frame([] if x is None else [x], 1000 + i * 67, blur=7)
+        visible = i in (0, 6)
+        if visible:
+            hand = _landmarks()
+            for j in JOINTS:
+                hand[j].x += (x - 180) / 640
+            recovery.observe(frame, hand, (), False)
+        else:
+            recovery.locate(frame)
+        tips = ((x / 640, 130 / 480),) if visible else ()
+        snap = LandmarksSnapshot(tips, i+1, i+1, frame.timestamp_ns, 640, 480,
+                                 confirmed_from_ns=recovery.confirmed_from_ns if visible else None)
+        game._landmarks_slot.put(snap)
+        game.step(0.05, frame.timestamp_ns * 1e-9)
+        if i < 6:
+            assert sp.arena.score == 0
+    assert sp.arena.score == expected
 
 
 def test_recovered_frames_never_drive_buttons_or_move_cut_endpoints():

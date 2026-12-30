@@ -10,6 +10,8 @@ import pygame
 from src import config
 from src.audio import AudioManager
 from src.states import BaseState, GameOverState, MenuState, Play1v1State, PlaySPState
+from src.states.training_state import TrainingState
+from src.vision.personalization import FingerProfile
 from src.ui.art_baker import bake_sprites
 from src.ui.theme import (
     Colors,
@@ -44,6 +46,7 @@ class GameApp:
         self._start_vision = start_vision
         self._start_audio = start_audio
         self._initial_state = initial_state
+        self.training_only = initial_state == "training"
 
         enable_windows_dpi_awareness()
         AudioManager.pre_init_mixer()
@@ -76,6 +79,9 @@ class GameApp:
         self._landmarks_slot = LatestLandmarksSlot()
         self._camera_thread: CameraCaptureThread | None = None
         self._tracker_thread: HandTrackerThread | None = None
+        self.profile = FingerProfile.load(config.FINGER_PROFILE_PATH)
+        self.training_samples = []
+        self._swipe_anchor = None
         self._logical_mapper = CoverCropMapper(
             config.CAMERA_REQ_WIDTH,
             config.CAMERA_REQ_HEIGHT,
@@ -96,6 +102,7 @@ class GameApp:
             single_hand_mode=True,
         )
 
+        self.track_manager.set_profile(self.profile)
         self.states: dict[str, BaseState] = {}
         self.active_state_name: str = ""
         self.active_state: BaseState | None = None
@@ -105,6 +112,7 @@ class GameApp:
 
     def _register_states(self) -> None:
         self.states = {
+            "training": TrainingState(self),
             "menu": MenuState(self),
             "play_sp": PlaySPState(self),
             "play_1v1": Play1v1State(self),
@@ -188,11 +196,18 @@ class GameApp:
                 config.MP_SINGLE_HANDS if single_hand else config.MP_NUM_HANDS
             )
 
+    def apply_profile(self, profile: FingerProfile) -> None:
+        self.profile = profile
+        self.track_manager.set_profile(profile)
+        if self._tracker_thread is not None:
+            self._tracker_thread.set_profile(profile)
+
     def set_finger_calibration(self, enabled: bool) -> None:
         if self._tracker_thread is not None:
             self._tracker_thread.set_calibrating(enabled)
 
     def change_state(self, state_name: str, **kwargs) -> None:
+        self._swipe_anchor = None
         if state_name not in self.states:
             raise KeyError(f"Unknown game state: {state_name!r}")
         if self.active_state is not None:
@@ -222,6 +237,7 @@ class GameApp:
         self._on_minimized()
 
     def _on_minimized(self) -> None:
+        self._swipe_anchor = None
         if not self.is_minimized:
             self.is_minimized = True
             self.audio.pause_bgm()
@@ -263,6 +279,7 @@ class GameApp:
             self._cached_ar_backdrop.fill(Colors.BG_FALLBACK_DARK)
 
         self.frame_swipes.clear()
+        self.training_samples.clear()
         samples = self._landmarks_slot.since(self._last_det_seq)
         for index, det_snap in enumerate(samples):
             if index:
@@ -285,6 +302,10 @@ class GameApp:
                 det_mapper.map_normalized(u, v) for (u, v) in det_snap.fingertips_norm
             ]
             hint = getattr(det_snap, "recovery_norm", None)
+            if self.active_state_name == "training":
+                self.training_samples.append((det_snap.timestamp_ns * 1e-9,
+                                              screen_pts[0] if screen_pts else None,
+                                              det_snap.pose_features))
             sample_time = now_s - (samples[-1].timestamp_ns - det_snap.timestamp_ns) * 1e-9
             self.track_manager.update_detections(
                 screen_pts, sample_time,
@@ -294,7 +315,16 @@ class GameApp:
             if self.active_state_name == "play_sp":
                 track = self.track_manager.get_primary_track()
                 if track is not None and track.observed:
-                    self.frame_swipes.append((track.prev_slice_pos, track.smooth_pos, track.speed_px_s))
+                    start, end, speed = track.prev_slice_pos, track.smooth_pos, track.speed_px_s
+                    state = self.states["play_sp"]
+                    playing = state.calibration_gate.is_complete and state.quiz is None
+                    if playing and start == end and self._swipe_anchor is not None:
+                        stamp, point = self._swipe_anchor
+                        if getattr(det_snap, "confirmed_from_ns", None) == stamp:
+                            start = point
+                            speed = pygame.Vector2(start).distance_to(end) * 1e9 / (det_snap.timestamp_ns - stamp)
+                    self._swipe_anchor = (det_snap.timestamp_ns, end) if playing else None
+                    self.frame_swipes.append((start, end, speed))
         if samples:
             self.track_manager.step_all_tails(dt)
             return True
@@ -389,6 +419,7 @@ class GameApp:
                 frame_slot=self._frame_slot, stop_event=self._stop_event
             )
             self._tracker_thread = HandTrackerThread(
+                profile=self.profile,
                 frame_slot=self._frame_slot,
                 landmarks_slot=self._landmarks_slot,
                 stop_event=self._stop_event,
