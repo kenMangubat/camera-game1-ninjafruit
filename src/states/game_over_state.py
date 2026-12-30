@@ -56,6 +56,7 @@ class GameOverState(BaseState):
         self.is_new_best: bool = False
         self.fruits_sliced: int = 0
         self.max_combo: int = 1
+        self.bombs_defused = 0
         self.tier_reached: int = 1
         self.reason: str = "Out of Lives"
         self._elapsed: float = 0.0
@@ -72,6 +73,7 @@ class GameOverState(BaseState):
         previous_best: int = 0,
         fruits_sliced: int = 0,
         max_combo: int = 1,
+        bombs_defused: int = 0,
         tier: int = 1,
         reason: str = "Out of Lives",
         **kwargs,
@@ -81,6 +83,7 @@ class GameOverState(BaseState):
         self.best_score = max(self.final_score, int(previous_best))
         self.fruits_sliced = int(fruits_sliced)
         self.max_combo = max(1, int(max_combo))
+        self.bombs_defused = bombs_defused
         self.tier_reached = max(1, int(tier))
         self.reason = reason or "Out of Lives"
         self._elapsed = 0.0
@@ -97,12 +100,12 @@ class GameOverState(BaseState):
         self._elapsed += dt
 
         primary = self.app.track_manager.get_primary_track()
-        finger_pos = (primary.display_pos or primary.smooth_pos) if primary is not None else None
+        finger_pos = primary.dwell_pos if primary is not None else None
 
         confirming_btn = next((b for b in self.buttons if b.confirming), None)
         for btn in self.buttons:
             pos_arg = finger_pos if (confirming_btn is None or confirming_btn is btn) else None
-            triggered = btn.update(pos_arg, dt)
+            triggered = btn.update_camera(pos_arg, dt)
             if btn.just_entered_hover:
                 self.app.audio.play_hover_tick()
             if btn.just_confirmed:
@@ -200,13 +203,14 @@ class GameOverState(BaseState):
             1,
         )
 
-        # 3-Column Stat Breakdown
+        # Run statistics
         stats = (
             ("FRUITS CUT", str(self.fruits_sliced), Colors.HERO_ACCENT_CYAN),
             ("BEST COMBO", f"{self.max_combo}x", Colors.ACCENT_GOLD),
+            ("BOMBS DEFUSED", str(self.bombs_defused), Colors.BLADE_P2_GLOW),
             ("BEST SCORE", f"{self.best_score:,}", Colors.ACCENT_PLAY),
         )
-        col_w = (p_card.width - sc.px(60)) // 3
+        col_w = (p_card.width - sc.px(60)) // len(stats)
         for idx, (st_label, st_val, st_col) in enumerate(stats):
             cx = p_card.x + sc.px(30) + col_w * idx + col_w // 2
             draw_text_crisp(
@@ -240,7 +244,7 @@ class GameOverState(BaseState):
             dwell_progress, dwell_accent = active_dwell_indicator(self.buttons)
             draw_fingertip_reticle(
                 screen,
-                primary.display_pos or primary.smooth_pos,
+                primary.smooth_pos,
                 Colors.BLADE_P1_GLOW,
                 Colors.BLADE_P1_CORE,
                 dwell_progress=dwell_progress,

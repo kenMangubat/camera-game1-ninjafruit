@@ -82,12 +82,12 @@ class MenuState(BaseState):
         self._elapsed += dt
 
         primary = self.app.track_manager.get_primary_track()
-        finger_pos = (primary.display_pos or primary.smooth_pos) if primary is not None else None
+        finger_pos = primary.dwell_pos if primary is not None else None
 
         confirming_btn = next((b for b in self.buttons if b.confirming), None)
         for btn in self.buttons:
             pos_arg = finger_pos if (confirming_btn is None or confirming_btn is btn) else None
-            triggered = btn.update(pos_arg, dt)
+            triggered = btn.update_camera(pos_arg, dt)
             if btn.just_entered_hover:
                 self.app.audio.play_hover_tick()
             if btn.just_confirmed:
@@ -233,7 +233,7 @@ class MenuState(BaseState):
             dwell_progress, dwell_accent = active_dwell_indicator(self.buttons)
             draw_fingertip_reticle(
                 screen,
-                primary.display_pos or primary.smooth_pos,
+                primary.smooth_pos,
                 Colors.BLADE_P1_GLOW,
                 Colors.BLADE_P1_CORE,
                 dwell_progress=dwell_progress,

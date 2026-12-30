@@ -66,8 +66,10 @@ class HoverButton:
         self.warmup_remaining: float = self.warmup_s
         self.scale: float = 1.0
         self.enabled: bool = True
+        self._missing_s = 0.0
 
     def reset(self, warmup_s: float | None = None) -> None:
+        self._missing_s = 0.0
         self.progress = 0.0
         self.hovered = False
         self.just_entered_hover = False
@@ -86,6 +88,17 @@ class HoverButton:
             else self.rect
         )
         return hit_rect.collidepoint(pos)
+
+    def update_camera(self, finger_pos: tuple[float, float] | None, dt: float) -> bool:
+        """Pause an in-progress hold briefly when the camera loses the finger."""
+        if finger_pos is None and self.hovered and not self.confirming:
+            self._missing_s += dt
+            if self._missing_s <= config.HOVER_DROPOUT_GRACE_S:
+                self.just_entered_hover = self.just_confirmed = False
+                return False
+        else:
+            self._missing_s = 0.0
+        return self.update(finger_pos, dt)
 
     def update(self, finger_pos: tuple[float, float] | None, dt: float) -> bool:
         """Advance dwell/decay timers. Returns True once the 0.15s confirm flash finishes."""
@@ -118,7 +131,8 @@ class HoverButton:
             if not was_hovered:
                 self.just_entered_hover = True
             self.progress = min(1.0, self.progress + dt / self.dwell_s)
-            if self.progress >= 1.0:
+            if self.progress >= 1.0 - 1e-9:
+                self.progress = 1.0
                 self.confirming = True
                 self.confirm_timer = self.CONFIRM_FLASH_S
                 self.just_confirmed = True
@@ -361,7 +375,7 @@ class HoverButton:
 
         # 7. Crisp pill tag (top-right) or live % readout while filling
         is_tall_card = self.rect.height >= 68 and not self.ghost
-        if is_tall_card and (self.tech_tag or active):
+        if is_tall_card and not self.badge_letter and (self.tech_tag or active):
             show_pct = active and self.progress > 0.02
             tag_text = (
                 f"{int(round((1.0 if self.confirming else self.progress) * 100))}%"

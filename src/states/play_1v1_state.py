@@ -42,8 +42,8 @@ class Play1v1State(BaseState):
 
     def update(self, dt: float, now_s: float, has_new_det: bool) -> None:
         primary = self.app.track_manager.get_primary_track()
-        finger_pos = (primary.display_pos or primary.smooth_pos) if primary is not None else None
-        triggered = self.menu_button.update(finger_pos, dt)
+        finger_pos = primary.dwell_pos if primary is not None else None
+        triggered = self.menu_button.update_camera(finger_pos, dt)
         if self.menu_button.just_entered_hover:
             self.app.audio.play_hover_tick()
         if self.menu_button.just_confirmed:
@@ -103,7 +103,7 @@ class Play1v1State(BaseState):
             dwell_progress, dwell_accent = active_dwell_indicator([self.menu_button])
             draw_fingertip_reticle(
                 screen,
-                primary.display_pos or primary.smooth_pos,
+                primary.smooth_pos,
                 Colors.BLADE_P1_GLOW,
                 Colors.BLADE_P1_CORE,
                 dwell_progress=dwell_progress,

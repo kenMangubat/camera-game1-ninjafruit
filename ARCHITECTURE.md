@@ -6,7 +6,7 @@
 
 ### Core Engineering Priorities
 1. **Decoupled 60 FPS Main Loop**: The Pygame game loop runs strictly at 60 FPS (`dt` clamped to `<= 0.05s`) and never blocks on USB webcam I/O or neural hand-landmark inference.
-2. **Zero-Backlog Vision Pipeline**: Camera frame capture and MediaPipe Hand Landmarker inference run on dedicated daemon threads connected by single-slot ("latest-frame-wins") atomic buffers so tracking latency never accumulates.
+2. **Vision pipeline**. The camera and MediaPipe run on dedicated threads. Inference takes the latest camera frame. The renderer processes up to eight recent landmark readings together to preserve fast changes of direction.
 3. **Tunnel-Proof Fast Swipes**: Slicing uses **2D relative-motion continuous collision detection (CCD)** along the full line segment between consecutive index-fingertip positions, ensuring rapid full-screen hand swipes never skip fruit between camera frames.
 4. **Unified Arena Abstraction**: Both Single-Player (`PLAY`, one `1280×720` arena) and Split-Screen (`1V1`, two independent `640×720` arenas) reuse the exact same `PlayerArena` simulation class so a bomb sliced by one 1v1 player pauses only their half of the screen while the opponent continues uninterrupted.
 5. **Self-Contained Original Assets**: Original vector-styled fruit/bomb sprites and synthesized `.wav` sound effects/music are deterministically generated via code (with drop-in PNG/WAV file override support) so the repository runs out-of-the-box with zero copyrighted assets or broken external links.
@@ -125,7 +125,7 @@ camera-game1-ninjafruit/
 
 ## 5. Threading Model & Vision Pipeline
 
-Running webcam capture or MediaPipe inference on the Pygame main thread caps rendering to the camera's hardware cadence (often 30 FPS) and introduces frame spikes. Orchard Blade uses a **3-thread architecture** with **lock-light single-slot mailboxes** (never unbounded queues, which accumulate latency).
+Orchard Blade uses three threads and bounded buffers so camera capture and inference can proceed independently of the Pygame render loop.
 
 ```mermaid
 flowchart LR
@@ -140,7 +140,7 @@ flowchart LR
     end
 
     SLOT1 -->|"Read newest frame\n(drops stale frames)"| WAIT
-    MP -->|"Atomic overwrite\nLatestLandmarksSlot"| SLOT2[("LatestLandmarksSlot\nfingertips_norm, det_seq, ts_ns")]
+    MP -->|"Recent readings"| SLOT2[("LatestLandmarksSlot\nfingertips_norm, det_seq, ts_ns")]
 
     subgraph T0["Main Thread: Pygame GameApp (Locked 60 FPS)"]
         POLL["Poll LatestFrameSlot &\nLatestLandmarksSlot"] --> TRACK["FingerTrackManager\nMatch IDs + Adaptive Smooth"]
@@ -167,7 +167,7 @@ flowchart LR
      ```
    - Configure `num_hands = 4`, `min_hand_detection_confidence = 0.55`, `min_hand_presence_confidence = 0.55`, `min_tracking_confidence = 0.50`. Using `num_hands = 4` incurs zero extra cost when only 1–2 hands are visible, while preventing one 1v1 player who accidentally raises *both* hands from starving the other player's hand detection slot.
 3. **Thread-Safe Synchronization & Clean Shutdown**:
-   - `LatestFrameSlot` and `LatestLandmarksSlot` each wrap an immutable dataclass reference protected by a lightweight `threading.Lock` (held for `< 2 µs` pointer swap only—never during image copying or inference) plus a `threading.Event` (`new_frame_event`) so `HandTrackerThread` sleeps cleanly without busy-spinning when awaiting the next camera frame.
+   - `LatestFrameSlot` uses a condition variable to wake the tracker when a new frame arrives. `LatestLandmarksSlot` retains up to eight snapshots. The game processes unseen positions from the most recent 120 ms in sequence during one render tick.
    - On exit (`ESC` or `EXIT` button), `GameApp` sets `stop_event.set()`, wakes `new_frame_event.set()`, joins both worker threads with a `1.5s` timeout, closes `HandLandmarker`, releases `cv2.VideoCapture`, and calls `pygame.quit()`.
 4. **Camera-Missing / Disconnected Resilience**:
    - If no webcam is detected (or frames stop arriving for `> 1.5s`), `CameraCaptureThread` sets `camera_status = DISCONNECTED` and retries every `2.0s`. The UI displays a clear non-crashing banner (*"Webcam Not Detected — Check Camera Connection"*) and auto-pauses active arenas until frames resume.
@@ -196,7 +196,9 @@ MediaPipe does **not** guarantee stable list ordering in `result.hand_landmarks`
 1. **Greedy Distance Matching**: On each new `det_seq`, compute pairwise Euclidean distances between active tracks and newly detected index fingertips (`landmark[8]`). Match closest pairs up to `MAX_MATCH_DIST = 480 px` (scaled up proportionally if `dt_det > 0.04s`).
 2. **Track Lifecycle**:
    - Unmatched new detections spawn a fresh `FingerTrack` with `prev_slice_pos = smooth_pos` (zero-length initial segment—**no phantom entry slice**).
-   - Unmatched existing tracks coast without generating slice segments and expire after `TRACK_LOST_TIMEOUT = 0.14s` so a hand leaving the frame and re-entering elsewhere starts a clean track.
+   - Unmatched tracks expire after 140 ms. Fast single-hand swipes retain their cursor for up to 220 ms. Only real measurements advance dwell controls.
+   - During calibration, `index_pose.py` learns the extended-index centroid from reliable 3D joints or a clear image projection. The seed poses and angle checks come from AI Finger Counter.
+   - On single-hand detection gaps, `swipe_recovery.py` searches for the previous fingertip outline in the current frame. The renderer can use this location or bounded velocity prediction. The collision engine waits for a real endpoint within 120 ms and checks motion consistency before joining the segment. Capture timestamps determine speed, and render timestamps govern cursor expiry.
 3. **Speed-Adaptive Smoothing (Zero-Lag Swipes + Steady Button Hovering)**:
    - Compute instantaneous raw speed $v = \|\mathbf{p}_{\text{raw}} - \mathbf{p}_{\text{smooth}}\| / \Delta t$.
    - Blend smoothing factor $\alpha \in [0.42, 0.94]$ linearly as $v$ rises from `120 px/s` (steady hover: damps webcam micro-jitter on buttons) to `900 px/s` (fast slash: near-raw responsiveness):
@@ -289,16 +291,15 @@ Each `PlayerArena` encapsulates its own `viewport_rect`, `entities`, `particles`
   - Every sliced fruit awards **`+10` points**.
   - Slicing **`3` or more fruits** within a `0.22s` combo window awards a combo bonus of **`+10 × (count - 2)`** extra points and spawns a floating `"3x COMBO! +10"` callout.
 
-### 9.2 Editable General Knowledge JSON Schema (`data/questions.json`)
+### 9.2 Score-based questions (`data/questions.json`)
 Stored as human-readable UTF-8 JSON so educators or players can freely add/edit questions in any text editor:
 
 ```json
 {
-  "version": 1,
   "questions": [
     {
-      "id": "gk_001",
-      "category": "Science",
+      "id": "chemistry-13",
+      "topic": "chemistry",
       "question": "Which gas makes up most of Earth's atmosphere?",
       "choices": ["Oxygen", "Nitrogen", "Carbon Dioxide", "Hydrogen"],
       "answer_index": 1
@@ -308,9 +309,10 @@ Stored as human-readable UTF-8 JSON so educators or players can freely add/edit 
 ```
 
 **`QuestionBank` Contract (`src/data/question_bank.py`)**:
-- Validates every entry on startup: non-empty `question` (`<= 95 chars` recommended for clean 1v1 wrapping), `choices` list of exactly `4` non-empty strings (`<= 32 chars` recommended), and integer `0 <= answer_index < 4`.
-- Logs warnings and skips invalid records without crashing; provides a 5-question built-in emergency fallback only if `data/questions.json` is missing or unparseable.
-- Uses a **non-repeating shuffle bag** (deals all $N$ questions before reshuffling) and **shuffles the 4 choices per draw** (remapping `answer_index`) so answer positions cannot be memorized.
+- Choose the topic using the current run's score after applying all points earned before the bomb. Use `history` for Philippine history below 150 points, `math` for basic mathematics from 150 through 299, and `chemistry` from 300 onward.
+- Require a unique string ID, a known topic, a question of up to 90 characters, four distinct choices of up to 28 characters each, and an integer `answer_index` from 0 to 3.
+- Skip malformed records with a warning. Use built-in questions for any topic with no valid entries.
+- Shuffle each topic independently and exhaust it before reshuffling. Shuffle choices and remap the answer index on each draw.
 
 ### 9.3 Audio Pipeline (`src/audio/`)
 - Initialized via `pygame.mixer.pre_init(frequency=44100, size=-16, channels=2, buffer=512)` for `< 12 ms` sound trigger latency and `16` mixer channels.

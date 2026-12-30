@@ -33,6 +33,9 @@ class FingerTrack:
     speed_px_s: float = 0.0
     last_seen_s: float = 0.0
     is_new: bool = True
+    observed: bool = True
+    recovery_pos: tuple[float, float] | None = None
+    last_sample_s: float = 0.0
     trail: deque[tuple[float, float, float]] = field(
         default_factory=lambda: deque(maxlen=config.BLADE_TRAIL_MAX_POINTS)
     )
@@ -51,6 +54,52 @@ class FingerTrack:
 
     def reset_slice_segment(self) -> None:
         self.prev_slice_pos = self.smooth_pos
+        self.velocity = (0.0, 0.0)
+        self.speed_px_s = 0.0
+        self.recovery_pos = None
+
+    @property
+    def dwell_pos(self) -> tuple[float, float] | None:
+        """Only a measured position can operate buttons or answer questions."""
+        return self.smooth_pos if self.observed else None
+
+    def follows_motion(self, end: tuple[float, float], elapsed: float) -> bool:
+        """Check direction and speed against the last measured movement."""
+        if elapsed <= 0:
+            return False
+        dx, dy = end[0] - self.smooth_pos[0], end[1] - self.smooth_pos[1]
+        length = math.hypot(dx, dy)
+        speed = length / elapsed
+        if not config.SWIPE_MIN_SPEED <= speed <= config.SWIPE_MAX_RECOVERY_SPEED:
+            return False
+        vx, vy = self.velocity
+        if (self.speed_px_s >= config.SWIPE_MIN_SPEED and speed <= 3.5 * self.speed_px_s
+                and dx * vx + dy * vy > 0.85 * length * math.hypot(vx, vy)):
+            return True
+        # A swipe can start on the very frame that blurred. Require independent
+        # visual evidence of motion along the segment in that case.
+        if self.recovery_pos is None:
+            return False
+        mx = self.recovery_pos[0] - self.smooth_pos[0]
+        my = self.recovery_pos[1] - self.smooth_pos[1]
+        along = (dx * mx + dy * my) / length
+        across = abs(dx * my - dy * mx) / length
+        return 20 < along <= length and across < min(35, along * 0.35)
+
+    def predict_gap(self, elapsed: float, dt: float) -> None:
+        """Move the cursor briefly, leaving the collision endpoints untouched."""
+        if elapsed > config.SWIPE_DISPLAY_GRACE_S:
+            return
+        x, y = self.smooth_pos
+        if self.recovery_pos is not None:
+            x, y = self.recovery_pos
+        elif self.speed_px_s >= config.SWIPE_MIN_SPEED:
+            vx, vy = self.velocity
+            lead = min(elapsed, config.SWIPE_MAX_LEAD_PX / max(1, math.hypot(vx, vy)))
+            x += vx * lead
+            y += vy * lead
+        self.display_pos = (max(0, min(config.SCREEN_WIDTH, x)), max(0, min(config.SCREEN_HEIGHT, y)))
+        self.emit_tail_along_move(self.display_pos, dt)
 
     def advance_slice_segment(self) -> None:
         self.prev_slice_pos = self.smooth_pos
@@ -227,9 +276,14 @@ class FingerTrackManager:
         return [screen_points[0]]
 
     def update_detections(
-        self, screen_points: Sequence[tuple[float, float]], now_s: float
+        self, screen_points: Sequence[tuple[float, float]], now_s: float,
+        *, sample_s: float | None = None, recovery_point: tuple[float, float] | None = None,
     ) -> None:
         """Associate newly detected screen-space fingertips with active tracks."""
+        # Measure velocity on the capture clock. Keep UI lifetime on the render
+        # clock so inference and display scheduling jitter cannot inflate speed.
+        if sample_s is None:
+            sample_s = now_s
         if self._single_hand_mode:
             screen_points = self._select_single_hand_point(screen_points)
 
@@ -251,8 +305,7 @@ class FingerTrackManager:
             solo_swipe = (
                 (self._allow_fast_solo_swipes or self._single_hand_mode)
                 and len(self._tracks) == len(screen_points) == 1
-                and track.last_seen_s == previous_det_s
-                and dt_det <= 0.10
+                and now_s - track.last_seen_s <= config.SWIPE_DISPLAY_GRACE_S
             )
             for idx, (px, py) in enumerate(screen_points):
                 dist = math.hypot(px - tx, py - ty)
@@ -273,7 +326,8 @@ class FingerTrackManager:
             rx, ry = screen_points[idx]
             sx, sy = track.smooth_pos
             delta = math.hypot(rx - sx, ry - sy)
-            speed = delta / dt_det
+            elapsed = max(1 / 120, sample_s - track.last_sample_s)
+            speed = delta / elapsed
 
             denom = max(60.0, config.SMOOTH_SPEED_HIGH - self._smooth_speed_low)
             t_blend = (speed - self._smooth_speed_low) / denom
@@ -282,11 +336,14 @@ class FingerTrackManager:
             ) * max(0.0, min(1.0, t_blend))
 
             track.raw_pos = (rx, ry)
-            if track.last_seen_s == previous_det_s:
+            continuous = track.observed and track.last_seen_s == previous_det_s
+            recent = max(elapsed, now_s - track.last_seen_s) <= config.SWIPE_RECOVERY_S
+            matched_motion = self._single_hand_mode and track.follows_motion((rx, ry), elapsed)
+            if recent and (continuous or matched_motion):
                 new_sx = sx + alpha * (rx - sx)
                 new_sy = sy + alpha * (ry - sy)
-                vx = (new_sx - sx) / dt_det
-                vy = (new_sy - sy) / dt_det
+                vx = (new_sx - sx) / elapsed
+                vy = (new_sy - sy) / elapsed
                 track.velocity = (
                     0.30 * track.velocity[0] + 0.70 * vx,
                     0.30 * track.velocity[1] + 0.70 * vy,
@@ -302,11 +359,15 @@ class FingerTrackManager:
                 speed = 0.0
                 track.reset_slice_segment()
                 track.trail.clear()
+                track.tail_circles.clear()
                 track._last_tail_emit_pos = (rx, ry)
                 track._prev_tail_dir_pos = None
 
             track.speed_px_s = speed
+            track.observed = True
+            track.recovery_pos = None
             track.last_seen_s = now_s
+            track.last_sample_s = sample_s
             track.is_new = False
             track.trail.append((*track.smooth_pos, now_s))
 
@@ -327,6 +388,7 @@ class FingerTrackManager:
                 velocity=(0.0, 0.0),
                 speed_px_s=0.0,
                 last_seen_s=now_s,
+                last_sample_s=sample_s,
                 is_new=True,
             )
             track.trail.append((rx, ry, now_s))
@@ -335,18 +397,31 @@ class FingerTrackManager:
             )
             self._tracks[tid] = track
 
-        for tid, track in self._tracks.items():
-            if tid not in matched_tracks and not track.is_new:
-                track.speed_px_s *= 0.5
-                track.velocity = (track.velocity[0] * 0.5, track.velocity[1] * 0.5)
+        for track in self._tracks.values():
+            if track.last_seen_s == now_s:
+                continue
+            track.observed = False
+            if self._single_hand_mode:
+                elapsed = sample_s - track.last_sample_s
+                if recovery_point is not None:
+                    delta = math.dist(track.smooth_pos, recovery_point)
+                    # Reject remote lookalikes and reversals inconsistent with a fast swipe.
+                    if (delta <= max(48, config.SWIPE_MAX_RECOVERY_SPEED * elapsed) and
+                            (track.speed_px_s < config.SWIPE_MIN_SPEED
+                             or track.follows_motion(recovery_point, elapsed))):
+                        track.recovery_pos = recovery_point
+                track.predict_gap(elapsed, dt_det)
 
     def tick(self, now_s: float, dt: float = 0.0) -> None:
         """Expire stale tracks, advance 60Hz display prediction & animate circle tail orbs."""
-        expired = [
-            tid
-            for tid, track in self._tracks.items()
-            if (now_s - track.last_seen_s) > self._lost_timeout_s
-        ]
+        expired = []
+        for tid, track in self._tracks.items():
+            timeout = self._lost_timeout_s
+            if self._single_hand_mode and track.speed_px_s >= config.SWIPE_MIN_SPEED:
+                # Keep the blade visible longer than the interval allowed for cutting.
+                timeout = max(timeout, config.SWIPE_DISPLAY_GRACE_S)
+            if now_s - track.last_seen_s > timeout:
+                expired.append(tid)
         for tid in expired:
             del self._tracks[tid]
 
@@ -365,7 +440,10 @@ class FingerTrackManager:
             if dt > 0.0:
                 since_det = now_s - track.last_seen_s
                 # Smooth 60Hz velocity dead-reckoning between 30Hz camera frames (capped to 1 cam interval)
-                if 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
+                if self._single_hand_mode and (not track.observed or since_det > 0.05):
+                    track.observed = False
+                    track.predict_gap(since_det, dt)
+                elif 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
                     lead_dt = min(dt, 0.020)
                     dx = track.velocity[0] * lead_dt * 0.58
                     dy = track.velocity[1] * lead_dt * 0.58

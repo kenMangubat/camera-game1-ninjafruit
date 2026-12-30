@@ -57,7 +57,8 @@ class PlayerArena:
         self.max_combo: int = 1
         self.bombs_defused: int = 0
 
-        # Sub-state: "running" | "quiz_paused" | "resuming" | "dying" | "eliminated"
+        self.bomb_grace_s = 0.0
+        self.miss_grace_s = 0.0
         self.sub_state: str = "running"
         self.defeat_reason: str = ""
         self._dying_timer: float = 0.0
@@ -89,6 +90,18 @@ class PlayerArena:
     def is_eliminated(self) -> bool:
         return self.sub_state == "eliminated"
 
+    def finish_quiz(self, failure_reason: str = "") -> None:
+        if self.sub_state != "quiz_paused":
+            return
+        if failure_reason:
+            self.defeat_reason = failure_reason
+            self.sub_state = "eliminated"
+        else:
+            self.bombs_defused += 1
+            self.bomb_grace_s = config.POST_QUIZ_BOMB_GRACE_S
+            self._start_segment = True
+            self.sub_state = "running"
+
     def update(
         self,
         dt: float,
@@ -98,11 +111,10 @@ class PlayerArena:
         self.last_sliced_count = 0
         self.last_combo_count = 0
         self.last_missed_count = 0
-        self.score_pop_t = min(1.0, self.score_pop_t + dt / 0.22)
-        self.life_loss_flash_t = min(1.0, self.life_loss_flash_t + dt / 0.45)
-
         if self.sub_state in ("quiz_paused", "eliminated"):
             return
+        self.score_pop_t = min(1.0, self.score_pop_t + dt / 0.22)
+        self.life_loss_flash_t = min(1.0, self.life_loss_flash_t + dt / 0.45)
 
         bottom = self.viewport.bottom
 
@@ -151,12 +163,23 @@ class PlayerArena:
 
         # Resolve continuous swept blade hits in chronological order along each swipe
         last_cut_pos: Point | None = None
-        for start, end, speed in swipes or ():
-            for hit in resolve_swipe_hits(start, end, speed, self.targets):
+        # One finger per arena. Multiple readings between renders represent
+        # consecutive portions of the same motion, including changes of direction.
+        count = len(swipes) if swipes else 0
+        for index, (start, end, speed) in enumerate(swipes or ()):
+            span = (index / count, (index + 1) / count)
+            for hit in resolve_swipe_hits(start, end, speed, self.targets, motion_span=span):
                 if isinstance(hit.target, Fruit):
                     self._slice_fruit(hit.target, hit.cut_angle_rad)
                     self.last_sliced_count += 1
                     last_cut_pos = hit.target.pos
+                elif isinstance(hit.target, Bomb) and self.bomb_grace_s <= 0:
+                    hit.target.sliced = True
+                    self.sub_state = "quiz_paused"
+                    break
+            if self.sub_state == "quiz_paused":
+                break
+        self.bomb_grace_s = max(0.0, self.bomb_grace_s - dt)
 
         # Award combo bonus (+10 per extra fruit once combo >= 3 within 0.22s window)
         if self.last_sliced_count > 0:
@@ -182,13 +205,17 @@ class PlayerArena:
                         )
                     )
 
+        if self.sub_state == "quiz_paused":
+            self.targets = [target for target in self.targets if not target.sliced]
+            return
+
         # Check fallen targets: unsliced Fruits cost 1 life; falling Bombs do NOT cost a life!
         remaining_targets: list[Fruit | Bomb] = []
         for target in self.targets:
             if target.sliced:
                 continue
             if target.fallen(bottom + 54):
-                if isinstance(target, Fruit) and self.lives > 0:
+                if isinstance(target, Fruit) and self.lives > 0 and self.miss_grace_s <= 0:
                     self.lives = max(0, self.lives - 1)
                     self.fruits_missed += 1
                     self.last_missed_count += 1
@@ -202,6 +229,7 @@ class PlayerArena:
                 continue
             remaining_targets.append(target)
         self.targets = remaining_targets
+        self.miss_grace_s = max(0.0, self.miss_grace_s - dt)
 
     def _slice_fruit(self, fruit: Fruit, angle: float) -> None:
         fruit.sliced = True

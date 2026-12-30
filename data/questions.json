@@ -1,0 +1,256 @@
+{
+  "questions": [
+    {
+      "id": "history-1",
+      "topic": "history",
+      "question": "Who wrote Noli Me Tangere?",
+      "choices": ["José Rizal", "Andrés Bonifacio", "Juan Luna", "Emilio Jacinto"],
+      "answer_index": 0
+    },
+    {
+      "id": "history-2",
+      "topic": "history",
+      "question": "In what year did the Battle of Mactan take place?",
+      "choices": ["1521", "1565", "1571", "1898"],
+      "answer_index": 0
+    },
+    {
+      "id": "history-3",
+      "topic": "history",
+      "question": "Who led the warriors who defeated Magellan at Mactan?",
+      "choices": ["Lapulapu", "Rajah Humabon", "Rajah Sulayman", "Diego Silang"],
+      "answer_index": 0
+    },
+    {
+      "id": "history-4",
+      "topic": "history",
+      "question": "Where did Emilio Aguinaldo proclaim Philippine independence in 1898?",
+      "choices": ["Malolos, Bulacan", "Kawit, Cavite", "Cebu City", "Manila"],
+      "answer_index": 1
+    },
+    {
+      "id": "history-5",
+      "topic": "history",
+      "question": "When is Philippine Independence Day celebrated?",
+      "choices": ["July 4", "June 12", "August 21", "December 30"],
+      "answer_index": 1
+    },
+    {
+      "id": "history-6",
+      "topic": "history",
+      "question": "Which group did Andrés Bonifacio help found in 1892?",
+      "choices": ["Hukbalahap", "Katipunan", "Malolos Congress", "Federal Party"],
+      "answer_index": 1
+    },
+    {
+      "id": "history-7",
+      "topic": "history",
+      "question": "Who was president of the First Philippine Republic?",
+      "choices": ["Manuel Quezon", "Manuel Roxas", "Emilio Aguinaldo", "Apolinario Mabini"],
+      "answer_index": 2
+    },
+    {
+      "id": "history-8",
+      "topic": "history",
+      "question": "Which country occupied the Philippines during World War II?",
+      "choices": ["Spain", "Portugal", "Japan", "Germany"],
+      "answer_index": 2
+    },
+    {
+      "id": "history-9",
+      "topic": "history",
+      "question": "What year was the first EDSA People Power Revolution?",
+      "choices": ["1972", "1983", "1986", "2001"],
+      "answer_index": 2
+    },
+    {
+      "id": "history-10",
+      "topic": "history",
+      "question": "Who became the first woman president of the Philippines?",
+      "choices": ["Gloria Arroyo", "Imelda Marcos", "Leni Robredo", "Corazon Aquino"],
+      "answer_index": 3
+    },
+    {
+      "id": "history-11",
+      "topic": "history",
+      "question": "Which novel did José Rizal write as a sequel to Noli Me Tangere?",
+      "choices": ["Florante at Laura", "Ibong Adarna", "Banaag at Sikat", "El Filibusterismo"],
+      "answer_index": 3
+    },
+    {
+      "id": "history-12",
+      "topic": "history",
+      "question": "Which country ruled the Philippines for over 300 years?",
+      "choices": ["Portugal", "France", "Britain", "Spain"],
+      "answer_index": 3
+    },
+    {
+      "id": "math-1",
+      "topic": "math",
+      "question": "What is 36 + 27?",
+      "choices": ["63", "53", "61", "73"],
+      "answer_index": 0
+    },
+    {
+      "id": "math-2",
+      "topic": "math",
+      "question": "What is 85 − 38?",
+      "choices": ["47", "43", "57", "53"],
+      "answer_index": 0
+    },
+    {
+      "id": "math-3",
+      "topic": "math",
+      "question": "What is 7 × 8?",
+      "choices": ["56", "48", "54", "64"],
+      "answer_index": 0
+    },
+    {
+      "id": "math-4",
+      "topic": "math",
+      "question": "What is 72 ÷ 9?",
+      "choices": ["6", "8", "7", "9"],
+      "answer_index": 1
+    },
+    {
+      "id": "math-5",
+      "topic": "math",
+      "question": "What is half of 94?",
+      "choices": ["42", "47", "46", "49"],
+      "answer_index": 1
+    },
+    {
+      "id": "math-6",
+      "topic": "math",
+      "question": "What is 25% of 80?",
+      "choices": ["25", "20", "30", "40"],
+      "answer_index": 1
+    },
+    {
+      "id": "math-7",
+      "topic": "math",
+      "question": "Which fraction equals 0.75?",
+      "choices": ["1/4", "2/3", "3/4", "3/5"],
+      "answer_index": 2
+    },
+    {
+      "id": "math-8",
+      "topic": "math",
+      "question": "What is 5 + 3 × 4?",
+      "choices": ["32", "20", "17", "24"],
+      "answer_index": 2
+    },
+    {
+      "id": "math-9",
+      "topic": "math",
+      "question": "What is the perimeter of a square with sides of 6 cm?",
+      "choices": ["12 cm", "18 cm", "24 cm", "36 cm"],
+      "answer_index": 2
+    },
+    {
+      "id": "math-10",
+      "topic": "math",
+      "question": "If x + 14 = 31, what is x?",
+      "choices": ["15", "16", "45", "17"],
+      "answer_index": 3
+    },
+    {
+      "id": "math-11",
+      "topic": "math",
+      "question": "What is 1/2 + 1/4?",
+      "choices": ["2/6", "1/4", "1/8", "3/4"],
+      "answer_index": 3
+    },
+    {
+      "id": "math-12",
+      "topic": "math",
+      "question": "How much change do you get from 100 pesos if you spend 65 pesos?",
+      "choices": ["25 pesos", "45 pesos", "55 pesos", "35 pesos"],
+      "answer_index": 3
+    },
+    {
+      "id": "chemistry-1",
+      "topic": "chemistry",
+      "question": "What is the chemical symbol for gold?",
+      "choices": ["Au", "Ag", "Gd", "Go"],
+      "answer_index": 0
+    },
+    {
+      "id": "chemistry-2",
+      "topic": "chemistry",
+      "question": "Which element has atomic number 1?",
+      "choices": ["Hydrogen", "Helium", "Oxygen", "Carbon"],
+      "answer_index": 0
+    },
+    {
+      "id": "chemistry-3",
+      "topic": "chemistry",
+      "question": "Which particle in an atom has a negative charge?",
+      "choices": ["Electron", "Proton", "Neutron", "Nucleus"],
+      "answer_index": 0
+    },
+    {
+      "id": "chemistry-4",
+      "topic": "chemistry",
+      "question": "What is the chemical formula for table salt?",
+      "choices": ["KCl", "NaCl", "NaOH", "HCl"],
+      "answer_index": 1
+    },
+    {
+      "id": "chemistry-5",
+      "topic": "chemistry",
+      "question": "How many oxygen atoms are in one molecule of carbon dioxide?",
+      "choices": ["1", "2", "3", "4"],
+      "answer_index": 1
+    },
+    {
+      "id": "chemistry-6",
+      "topic": "chemistry",
+      "question": "Which element has the symbol Fe?",
+      "choices": ["Fluorine", "Iron", "Francium", "Lead"],
+      "answer_index": 1
+    },
+    {
+      "id": "chemistry-7",
+      "topic": "chemistry",
+      "question": "What is the pH of pure water at 25 °C?",
+      "choices": ["0", "5", "7", "14"],
+      "answer_index": 2
+    },
+    {
+      "id": "chemistry-8",
+      "topic": "chemistry",
+      "question": "Which of these elements is a noble gas?",
+      "choices": ["Oxygen", "Chlorine", "Neon", "Nitrogen"],
+      "answer_index": 2
+    },
+    {
+      "id": "chemistry-9",
+      "topic": "chemistry",
+      "question": "What type of bond forms when atoms share electron pairs?",
+      "choices": ["Ionic", "Metallic", "Covalent", "Hydrogen"],
+      "answer_index": 2
+    },
+    {
+      "id": "chemistry-10",
+      "topic": "chemistry",
+      "question": "Which particle count determines an element's atomic number?",
+      "choices": ["Neutrons", "Electrons in an ion", "Protons and neutrons", "Protons"],
+      "answer_index": 3
+    },
+    {
+      "id": "chemistry-11",
+      "topic": "chemistry",
+      "question": "Which change turns a solid directly into a gas?",
+      "choices": ["Condensation", "Melting", "Freezing", "Sublimation"],
+      "answer_index": 3
+    },
+    {
+      "id": "chemistry-12",
+      "topic": "chemistry",
+      "question": "Which of these is a compound?",
+      "choices": ["Helium", "Copper", "Silver", "Water"],
+      "answer_index": 3
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 """Thread 2: MediaPipe HandLandmarker (RunningMode.VIDEO) worker into LatestLandmarksSlot. See ARCHITECTURE.md 5. (Task 1)"""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 import threading
@@ -12,6 +13,7 @@ from mediapipe.tasks.python import vision as mp_vision
 
 from src import config
 from src.vision.camera_thread import LatestFrameSlot
+from src.vision.swipe_recovery import SwipeRecovery
 
 
 @dataclass(frozen=True)
@@ -22,22 +24,32 @@ class LandmarksSnapshot:
     timestamp_ns: int
     frame_width: int
     frame_height: int
+    recovery_norm: tuple[float, float] | None = None
+    calibration_samples: int = 0
 
 
 class LatestLandmarksSlot:
-    """Thread-safe single-slot mailbox for the newest HandLandmarker detections."""
+    """Keep the latest reading and a bounded motion history for fast gestures."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._snapshot: LandmarksSnapshot | None = None
+        self._history: deque[LandmarksSnapshot] = deque(maxlen=8)
 
     def put(self, snapshot: LandmarksSnapshot) -> None:
         with self._lock:
-            self._snapshot = snapshot
+            self._history.append(snapshot)
 
     def get(self) -> LandmarksSnapshot | None:
         with self._lock:
-            return self._snapshot
+            return self._history[-1] if self._history else None
+
+    def since(self, sequence: int) -> list[LandmarksSnapshot]:
+        """Drain recent positions together so a direction change survives a slow draw."""
+        with self._lock:
+            if not self._history or self._history[-1].det_seq <= sequence:
+                return []
+            cutoff = self._history[-1].timestamp_ns - int(config.SWIPE_RECOVERY_S * 1e9)
+            return [s for s in self._history if s.det_seq > sequence and s.timestamp_ns >= cutoff]
 
 
 class HandTrackerThread(threading.Thread):
@@ -63,6 +75,14 @@ class HandTrackerThread(threading.Thread):
         self._error: str | None = None
         self._last_timestamp_ms: int = 0
         self._det_seq: int = 0
+        self._calibrating = threading.Event()
+
+    def set_calibrating(self, enabled: bool) -> None:
+        """Allow only the single-player warmup to fit the player's pose."""
+        if enabled:
+            self._calibrating.set()
+        else:
+            self._calibrating.clear()
 
     def set_max_hands(self, num_hands: int) -> None:
         """Dynamically switch between 1-hand fast crop-tracking (SP/Menu) and multi-hand (1v1)."""
@@ -119,6 +139,8 @@ class HandTrackerThread(threading.Thread):
             return
 
         last_frame_seq = 0
+        recovery = SwipeRecovery()
+        had_tip = False
         fps_window_start = time.perf_counter()
         fps_frames = 0
 
@@ -131,6 +153,8 @@ class HandTrackerThread(threading.Thread):
                     except Exception:
                         pass
                     active_hands = desired_hands
+                    recovery = SwipeRecovery()
+                    had_tip = False
                     landmarker = self._create_landmarker(active_hands)
 
                 frame = self._frame_slot.wait_for_new(last_frame_seq, timeout=0.1)
@@ -139,11 +163,18 @@ class HandTrackerThread(threading.Thread):
                 last_frame_seq = frame.seq_id
 
                 mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame.rgb_frame)
-                now_ms = time.perf_counter_ns() // 1_000_000
+                now_ms = frame.timestamp_ns // 1_000_000
                 timestamp_ms = max(now_ms, self._last_timestamp_ms + 1)
                 self._last_timestamp_ms = timestamp_ms
 
                 result = landmarker.detect_for_video(mp_image, timestamp_ms)
+                # A fast swipe can leave the previous hand crop. Give the detector
+                # one chance to reacquire on this frame if no newer frame is ready.
+                if (active_hands == 1 and had_tip and not result.hand_landmarks
+                        and self._frame_slot.get() is frame
+                        and time.perf_counter_ns() - frame.timestamp_ns < 16_000_000):
+                    self._last_timestamp_ms += 1
+                    result = landmarker.detect_for_video(mp_image, self._last_timestamp_ms)
 
                 tips: list[tuple[float, float]] = []
                 if result.hand_landmarks:
@@ -152,15 +183,27 @@ class HandTrackerThread(threading.Thread):
                             tip = hand_lms[config.INDEX_FINGER_TIP_ID]
                             tips.append((float(tip.x), float(tip.y)))
 
+                recovered = None
+                had_tip = bool(tips)
+                if active_hands == 1:
+                    if tips:
+                        worlds = result.hand_world_landmarks
+                        recovery.observe(frame, result.hand_landmarks[0], worlds[0] if worlds else (),
+                                         self._calibrating.is_set())
+                    else:
+                        recovered = recovery.locate(frame)
+
                 self._det_seq += 1
                 self._landmarks_slot.put(
                     LandmarksSnapshot(
                         fingertips_norm=tuple(tips),
                         det_seq=self._det_seq,
                         frame_seq=frame.seq_id,
-                        timestamp_ns=time.perf_counter_ns(),
+                        timestamp_ns=frame.timestamp_ns,
                         frame_width=frame.width,
                         frame_height=frame.height,
+                        recovery_norm=recovered,
+                        calibration_samples=recovery.pose.calibration_samples,
                     )
                 )
 

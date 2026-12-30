@@ -121,6 +121,8 @@ class CameraCaptureThread(threading.Thread):
         return None
 
     def run(self) -> None:
+        # As in AI Finger Counter, keep OpenCV from competing with MediaPipe.
+        cv2.setNumThreads(config.OPENCV_THREADS)
         cap: cv2.VideoCapture | None = None
         last_good_s = time.perf_counter()
         fps_window_start = time.perf_counter()

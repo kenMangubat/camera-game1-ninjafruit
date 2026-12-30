@@ -90,6 +90,7 @@ class GameApp:
         )
         self._last_frame_seq: int = 0
         self._last_det_seq: int = 0
+        self.frame_swipes: list[tuple[tuple[float, float], tuple[float, float], float]] = []
         self.track_manager = FingerTrackManager(
             allow_fast_solo_swipes=True,
             single_hand_mode=True,
@@ -187,6 +188,10 @@ class GameApp:
                 config.MP_SINGLE_HANDS if single_hand else config.MP_NUM_HANDS
             )
 
+    def set_finger_calibration(self, enabled: bool) -> None:
+        if self._tracker_thread is not None:
+            self._tracker_thread.set_calibrating(enabled)
+
     def change_state(self, state_name: str, **kwargs) -> None:
         if state_name not in self.states:
             raise KeyError(f"Unknown game state: {state_name!r}")
@@ -224,6 +229,9 @@ class GameApp:
     def _on_restored(self) -> None:
         if self.is_minimized:
             self.is_minimized = False
+            latest = self._landmarks_slot.get()
+            if latest is not None:
+                self._last_det_seq = latest.det_seq
             self.track_manager.reset_all_slice_segments()
             self.audio.unpause_bgm()
 
@@ -254,8 +262,11 @@ class GameApp:
             self._last_ar_rgb = None
             self._cached_ar_backdrop.fill(Colors.BG_FALLBACK_DARK)
 
-        det_snap = self._landmarks_slot.get()
-        if det_snap is not None and det_snap.det_seq > self._last_det_seq:
+        self.frame_swipes.clear()
+        samples = self._landmarks_slot.since(self._last_det_seq)
+        for index, det_snap in enumerate(samples):
+            if index:
+                self.track_manager.advance_all_slice_segments()
             self._last_det_seq = det_snap.det_seq
             det_mapper = (
                 self._logical_mapper
@@ -273,7 +284,18 @@ class GameApp:
             screen_pts = [
                 det_mapper.map_normalized(u, v) for (u, v) in det_snap.fingertips_norm
             ]
-            self.track_manager.update_detections(screen_pts, now_s)
+            hint = getattr(det_snap, "recovery_norm", None)
+            sample_time = now_s - (samples[-1].timestamp_ns - det_snap.timestamp_ns) * 1e-9
+            self.track_manager.update_detections(
+                screen_pts, sample_time,
+                sample_s=det_snap.timestamp_ns * 1e-9,
+                recovery_point=det_mapper.map_normalized(*hint) if hint is not None else None,
+            )
+            if self.active_state_name == "play_sp":
+                track = self.track_manager.get_primary_track()
+                if track is not None and track.observed:
+                    self.frame_swipes.append((track.prev_slice_pos, track.smooth_pos, track.speed_px_s))
+        if samples:
             self.track_manager.step_all_tails(dt)
             return True
 
@@ -281,7 +303,7 @@ class GameApp:
         return False
 
     def _draw_debug_overlay(self) -> None:
-        logical_rect = pygame.Rect(config.SCREEN_WIDTH - 410, 22, 382, 38)
+        logical_rect = pygame.Rect(config.SCREEN_WIDTH - 410, 22, 382, 58)
         p_rect = draw_glass_panel(
             self.screen,
             logical_rect,
@@ -296,7 +318,22 @@ class GameApp:
             f"TRK {self.tracker_fps:4.1f} FPS"
         )
         surf = self.fonts.mono_small.render(fps_text, True, Colors.TEXT_PRIMARY)
-        self.screen.blit(surf, surf.get_rect(center=p_rect.center))
+        self.screen.blit(surf, surf.get_rect(center=(p_rect.centerx, p_rect.y + self.scaler.px(18))))
+        track = self.track_manager.get_primary_track()
+        status = "SEARCHING"
+        if track is not None:
+            if track.observed:
+                status = "LIVE"
+            elif track.recovery_pos is not None:
+                status = "IMAGE MATCH"
+            elif track.speed_px_s >= config.SWIPE_MIN_SPEED:
+                status = "PREDICTING"
+            else:
+                status = "HOLD"
+        samples = getattr(self._landmarks_slot.get(), "calibration_samples", 0)
+        detail = f"INDEX {status}  |  CALIBRATION {samples}"
+        info = self.fonts.mono_small.render(detail, True, Colors.HERO_ACCENT_CYAN)
+        self.screen.blit(info, info.get_rect(center=(p_rect.centerx, p_rect.y + self.scaler.px(39))))
 
     def step(self, dt: float, now_s: float) -> None:
         """Advance one single frame (used by run() and headless integration tests)."""

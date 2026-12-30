@@ -61,6 +61,8 @@ def resolve_swipe_hits(
     seg_end: Point,
     finger_speed: float,
     targets: Iterable[CircleTarget],
+    *,
+    motion_span: tuple[float, float] = (0.0, 1.0),
 ) -> list[SwipeHit]:
     """Return unsliced targets in swipe order, preserving input order for ties."""
     # Between camera updates a consumed segment can still have a high speed.
@@ -71,9 +73,14 @@ def resolve_swipe_hits(
     for target in targets:
         if target.sliced:
             continue
-        hit, t, angle, point = swept_segment_circle(
-            seg_start, seg_end, target.prev_pos, target.pos, target.radius
-        )
+        start, end = target.prev_pos, target.pos
+        if motion_span != (0.0, 1.0):
+            a, b = motion_span
+            x, y = start
+            dx, dy = end[0] - x, end[1] - y
+            start = (x + a * dx, y + a * dy)
+            end = (x + b * dx, y + b * dy)
+        hit, t, angle, point = swept_segment_circle(seg_start, seg_end, start, end, target.radius)
         if hit:
             hits.append(SwipeHit(target, t, angle, point))
     hits.sort(key=lambda hit: hit.t)

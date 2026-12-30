@@ -2,9 +2,17 @@
 
 Orchard Blade is a webcam-controlled fruit-slicing game. Raise your index finger to guide a glowing blade across the mirrored camera feed, then swipe through clusters of airborne fruit.
 
-**Current build through Phase 4** — The playable sandbox includes hand tracking, five fruit types, directional cuts, juice effects, looping music, and sound effects. Bombs are visual only.
+**Single-player** starts with three lives. Missing a fruit costs one life. You can let bombs fall safely. Slicing a bomb pauses the action and gives you 10 seconds to answer a question. Hold your fingertip over one choice for a full second. A correct answer resumes play with 0.75 seconds of bomb protection. A wrong answer or timeout ends the run.
 
-**Phase 5 is in progress.** The UI theme, main menu, and buttons activated by holding a finger in place for one second are under development. Scored runs, trivia, and split-screen matches are planned for later phases.
+| Current score when the bomb is sliced | Subject |
+| --- | --- |
+| 0–149 | Philippine history |
+| 150–299 | Basic mathematics |
+| 300 and up | Chemistry |
+
+Each new run starts at zero. Each subject has 12 questions and its own shuffle order. Edit [data/questions.json](data/questions.json) to change questions or [src/config.py](src/config.py) to adjust the score thresholds. Restart the game to load changes.
+
+Split-screen matches are planned for Phase 9.
 
 ## Run on Windows
 
@@ -24,17 +32,27 @@ Launch the game with this command on each run.
 .venv\Scripts\python.exe main.py
 ```
 
-## Sandbox controls
+## Controls
 
 | Input | Action |
 | --- | --- |
 | Raise an index finger | Position the blade. Watch for the ring around your fingertip. |
+| Hold over PLAY or MENU | Select after one second. Brief detection gaps pause progress for up to 160 ms. MENU is at the top center during play. |
 | Swipe across fruit | Slice one or more fruits. Holding still won't cut them. |
 | `M` | Mute or restore audio |
+| `F3` | Show frame rates, index tracking status and calibration sample count |
 | `F11` | Toggle fullscreen |
-| `Esc` | Quit |
+| `Esc` | Return to the menu during play or quit from the menu |
 
 Try sweeping across three fruits near the top of their arcs to hear the combo chime. If no audio device is available, the game can run silently.
+
+### Calibrating fast swipes
+
+Choose **PLAY** and keep your index finger straight, with your wrist in view. Sweep slowly from side to side during the five-second countdown. Each new run fits a small pose classifier to your hand, starting from four example poses from AI Finger Counter. The game keeps the calibration in memory and saves no video or hand measurements. MediaPipe's underlying hand detector stays unchanged.
+
+Press **F3** to check that the calibration count increases. **LIVE** means MediaPipe sees your fingertip. **IMAGE MATCH** and **PREDICTING** help the blade stay visible during brief gaps. A recovered cut requires the finger to return along a consistent path within 120 ms. Try brighter lighting to reduce motion blur.
+
+If the game loses your finger, fruit stops moving until tracking returns. After a tracking pause of at least 120 ms, fruit that falls during the first 0.35 seconds back costs no lives and earns no points. The bomb quiz still has its own 10-second deadline.
 
 ## Troubleshooting
 

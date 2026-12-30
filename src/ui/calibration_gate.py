@@ -101,7 +101,7 @@ class CalibrationGate:
                 self._go_timer = max(0.0, self._go_timer - dt)
             return True
 
-        fresh_finger = track is not None and (
+        fresh_finger = track is not None and track.observed and (
             now_s <= 0.0 or (now_s - track.last_seen_s) <= 0.05
         )
         if fresh_finger and track is not None:
@@ -258,7 +258,7 @@ class CalibrationGate:
         if self.has_finger:
             pct = int(round(prog * 100))
             headline = f"Finger Locked  •  {pct}% Calibrated"
-            subline = "Move your finger smoothly to calibrate tracking"
+            subline = "Keep your index straight and sweep slowly side to side"
             head_col = Colors.TEXT_PRIMARY
         elif self.calibrated_s > 0.0:
             headline = "Finger Lost — Timer Paused"
