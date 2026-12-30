@@ -140,3 +140,67 @@ def test_wrap_text_and_active_dwell_indicator():
     prog, accent = active_dwell_indicator([b1, b2])
     assert prog == pytest.approx(0.7)
     assert accent == Colors.ACCENT_DANGER
+
+
+def test_fullscreen_default_toggle_and_minimize_pause(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+
+    app = GameApp(start_vision=False, start_audio=False)
+    try:
+        app.start()
+        assert app.fullscreen is True
+        assert bool(app.screen.get_flags() & pygame.FULLSCREEN)
+
+        # F11 switches to windowed mode
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, mod=0))
+        app.step(1 / 60, 1.0)
+        assert app.fullscreen is False
+
+        # Alt+Enter switches back to fullscreen
+        pygame.event.post(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=pygame.KMOD_ALT)
+        )
+        app.step(1 / 60, 1.02)
+        assert app.fullscreen is True
+
+        # Switch to play_sp and minimize with F10 -> simulation pauses while minimized
+        app.change_state("play_sp")
+        sp = app.states["play_sp"]
+        assert sp.sandbox is not None
+        sp.sandbox.spawner.until_wave = 0.5
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F10, mod=0))
+        app.step(1 / 60, 1.04)
+        assert app.is_minimized is True
+        frozen_timer = sp.sandbox.spawner.until_wave
+
+        for i in range(10):
+            app.step(1 / 60, 1.06 + i * (1 / 60))
+        assert sp.sandbox.spawner.until_wave == frozen_timer
+
+        # Restore window -> simulation resumes cleanly
+        pygame.event.post(pygame.event.Event(pygame.WINDOWRESTORED))
+        app.step(1 / 60, 1.30)
+        assert app.is_minimized is False
+        assert sp.sandbox.spawner.until_wave < frozen_timer
+    finally:
+        app.shutdown()
+
+
+def test_hidpi_scaler_and_native_font_scaling():
+    from src.ui.theme import UIScaler
+
+    pygame.font.init()
+    sc = UIScaler.for_surface(1920, 1080)
+    assert sc.scale == pytest.approx(1.5)
+    assert sc.pt((640, 360)) == (960, 540)
+    assert sc.rect(pygame.Rect(340, 278, 600, 114)) == pygame.Rect(510, 417, 900, 171)
+
+    fonts_720 = FontBook(scale=1.0)
+    fonts_1080 = FontBook(scale=1.5)
+    # 1080p native fonts must render genuinely 1.5x taller glyphs rather than upscaling bitmaps
+    h_720 = fonts_720.btn_compact.size("MENU")[1]
+    h_1080 = fonts_1080.btn_compact.size("MENU")[1]
+    assert h_1080 > h_720 * 1.35
+
+

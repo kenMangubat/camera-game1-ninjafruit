@@ -180,7 +180,10 @@ _PAINTERS = {"melon": _melon, "tangelo": _tangelo, "mango": _mango,
              "kiwi": _kiwi, "berry": _berry, "bomb": _bomb}
 
 
-def bake_sprites(images_dir: Path = config.IMAGES_DIR) -> dict[str, pygame.Surface]:
+def bake_sprites(
+    images_dir: Path = config.IMAGES_DIR,
+    pixel_scale: float = 1.0,
+) -> dict[str, pygame.Surface]:
     """Bake once after startup. PNGs retain aspect ratio and transparency."""
     sprites = {}
     for kind, radius in {**FRUIT_RADII, "bomb": BOMB_RADIUS}.items():
@@ -197,7 +200,10 @@ def bake_sprites(images_dir: Path = config.IMAGES_DIR) -> dict[str, pygame.Surfa
             c.surface.blit(image, image.get_rect(center=c.surface.get_rect().center))
         else:
             _PAINTERS[kind](c)
-        sprites[kind] = pygame.transform.smoothscale(c.surface, (2 * extent, 2 * extent))
+        out_dim = max(4, int(round(2 * extent * pixel_scale)))
+        if out_dim % 2 == 1:
+            out_dim += 1
+        sprites[kind] = pygame.transform.smoothscale(c.surface, (out_dim, out_dim))
     return sprites
 
 

@@ -123,6 +123,23 @@ class AudioManager:
             pass
         self._bgm_playing = False
 
+    def pause_bgm(self) -> None:
+        if not self.enabled or not self._bgm_playing:
+            return
+        try:
+            pygame.mixer.music.pause()
+        except pygame.error:
+            pass
+
+    def unpause_bgm(self) -> None:
+        if not self.enabled or not self._bgm_playing:
+            return
+        try:
+            pygame.mixer.music.unpause()
+            pygame.mixer.music.set_volume(self.bgm_volume)
+        except pygame.error:
+            pass
+
     def set_bgm_ducked(self, is_ducked: bool) -> None:
         """Lower BGM volume during Bomb Question overlays and restore on resume."""
         self._bgm_ducked = bool(is_ducked)

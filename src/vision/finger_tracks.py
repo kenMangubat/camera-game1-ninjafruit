@@ -1,4 +1,4 @@
-"""Finger track matching, speed-adaptive smoothing and 1v1 lane assignment. See ARCHITECTURE.md 6.2. (Tasks 1, 9)"""
+"""Finger track matching, zero-lag fast-swipe smoothing, 60Hz display prediction & circle tail."""
 from __future__ import annotations
 
 from collections import deque
@@ -10,17 +10,44 @@ from src import config
 
 
 @dataclass
+class TailCircle:
+    """Single animated glowing circle node left along a finger's movement trajectory."""
+
+    x: float
+    y: float
+    vx: float
+    vy: float
+    base_radius: float
+    age: float = 0.0
+    lifetime: float = config.TAIL_CIRCLE_LIFETIME_S
+
+
+@dataclass
 class FingerTrack:
     track_id: int
     raw_pos: tuple[float, float]
     smooth_pos: tuple[float, float]
     prev_slice_pos: tuple[float, float]
+    display_pos: tuple[float, float] | None = None
+    velocity: tuple[float, float] = (0.0, 0.0)
     speed_px_s: float = 0.0
     last_seen_s: float = 0.0
     is_new: bool = True
     trail: deque[tuple[float, float, float]] = field(
         default_factory=lambda: deque(maxlen=config.BLADE_TRAIL_MAX_POINTS)
     )
+    tail_circles: deque[TailCircle] = field(
+        default_factory=lambda: deque(maxlen=config.MAX_TAIL_CIRCLES)
+    )
+    _last_tail_emit_pos: tuple[float, float] | None = field(default=None, repr=False)
+    _prev_tail_dir_pos: tuple[float, float] | None = field(default=None, repr=False)
+    _idle_pulse_timer: float = field(default=0.0, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.display_pos is None:
+            self.display_pos = self.smooth_pos
+        if self._last_tail_emit_pos is None:
+            self._last_tail_emit_pos = self.display_pos
 
     def reset_slice_segment(self) -> None:
         self.prev_slice_pos = self.smooth_pos
@@ -36,9 +63,101 @@ class FingerTrack:
         x2 = min(max(self.smooth_pos[0], min_x), max_x)
         return ((x1, self.prev_slice_pos[1]), (x2, self.smooth_pos[1]))
 
+    def emit_tail_along_move(
+        self,
+        new_pos: tuple[float, float],
+        dt: float,
+    ) -> None:
+        """Spawn smoothly curved animated circle-tail orbs along the path to new_pos."""
+        p_end = new_pos
+        p_start = self._last_tail_emit_pos or p_end
+        dx = p_end[0] - p_start[0]
+        dy = p_end[1] - p_start[1]
+        dist = math.hypot(dx, dy)
+        spacing = config.TAIL_CIRCLE_SPACING_PX
+
+        if dist >= spacing * 0.55:
+            # Quadratic curve control point from prior motion direction so fast curved slashes arc smoothly
+            p_prev = self._prev_tail_dir_pos
+            if p_prev is not None:
+                prev_dx = p_start[0] - p_prev[0]
+                prev_dy = p_start[1] - p_prev[1]
+                prev_len = math.hypot(prev_dx, prev_dy)
+                if prev_len > 1e-3:
+                    tangent_scale = min(dist * 0.35, prev_len * 0.45)
+                    ctrl_x = p_start[0] + (prev_dx / prev_len) * tangent_scale + dx * 0.25
+                    ctrl_y = p_start[1] + (prev_dy / prev_len) * tangent_scale + dy * 0.25
+                else:
+                    ctrl_x = (p_start[0] + p_end[0]) * 0.5
+                    ctrl_y = (p_start[1] + p_end[1]) * 0.5
+            else:
+                ctrl_x = (p_start[0] + p_end[0]) * 0.5
+                ctrl_y = (p_start[1] + p_end[1]) * 0.5
+
+            steps = max(1, min(28, int(dist / spacing)))
+            drift_vx = (dx / max(dt, 1 / 120.0)) * 0.045
+            drift_vy = (dy / max(dt, 1 / 120.0)) * 0.045
+            drift_mag = math.hypot(drift_vx, drift_vy)
+            if drift_mag > 110.0:
+                scale = 110.0 / drift_mag
+                drift_vx *= scale
+                drift_vy *= scale
+
+            speed_boost = min(4.0, dist / 45.0)
+            for i in range(1, steps + 1):
+                u = i / steps
+                inv = 1.0 - u
+                bx = inv * inv * p_start[0] + 2.0 * inv * u * ctrl_x + u * u * p_end[0]
+                by = inv * inv * p_start[1] + 2.0 * inv * u * ctrl_y + u * u * p_end[1]
+                # Earlier nodes along this frame's swipe start slightly older for a seamless taper
+                initial_age = (1.0 - u) * min(dt, 0.04)
+                self.tail_circles.append(
+                    TailCircle(
+                        x=bx,
+                        y=by,
+                        vx=drift_vx,
+                        vy=drift_vy,
+                        base_radius=13.5 + speed_boost,
+                        age=initial_age,
+                    )
+                )
+            self._prev_tail_dir_pos = p_start
+            self._last_tail_emit_pos = p_end
+            self._idle_pulse_timer = 0.0
+        elif dt > 0.0:
+            # Gentle breathing halo orb when holding steady
+            self._idle_pulse_timer += dt
+            if self._idle_pulse_timer >= 0.065:
+                self._idle_pulse_timer = 0.0
+                self.tail_circles.append(
+                    TailCircle(
+                        x=p_end[0],
+                        y=p_end[1],
+                        vx=0.0,
+                        vy=-10.0,
+                        base_radius=11.5,
+                        age=0.0,
+                    )
+                )
+
+    def step_tail_animation(self, dt: float) -> None:
+        if dt <= 0.0 or not self.tail_circles:
+            return
+        alive: list[TailCircle] = []
+        for orb in self.tail_circles:
+            orb.age += dt
+            if orb.age < orb.lifetime:
+                orb.x += orb.vx * dt
+                orb.y += orb.vy * dt
+                orb.vx *= 0.90
+                orb.vy *= 0.90
+                alive.append(orb)
+        self.tail_circles.clear()
+        self.tail_circles.extend(alive)
+
 
 class FingerTrackManager:
-    """Maintains persistent finger tracks with nearest-neighbor association and adaptive smoothing."""
+    """Maintains persistent finger tracks with zero-lag fast-swipe tracking & 60Hz prediction."""
 
     def __init__(
         self,
@@ -46,11 +165,13 @@ class FingerTrackManager:
         lost_timeout_s: float = config.TRACK_LOST_TIMEOUT_S,
         trail_max_age_s: float = config.BLADE_TRAIL_MAX_AGE_S,
         allow_fast_solo_swipes: bool = False,
+        single_hand_mode: bool = False,
     ) -> None:
         self._max_match_dist = max_match_dist
         self._lost_timeout_s = lost_timeout_s
         self._trail_max_age_s = trail_max_age_s
         self._allow_fast_solo_swipes = allow_fast_solo_swipes
+        self._single_hand_mode = single_hand_mode
 
         self._next_id: int = 1
         self._tracks: dict[int, FingerTrack] = {}
@@ -61,13 +182,47 @@ class FingerTrackManager:
         self._p2_id: int | None = None
 
     @property
+    def single_hand_mode(self) -> bool:
+        return self._single_hand_mode
+
+    def set_single_hand_mode(self, enabled: bool) -> None:
+        """When True (Menu & Single-Player), lock strictly to at most ONE hand/finger."""
+        self._single_hand_mode = bool(enabled)
+        if self._single_hand_mode and len(self._tracks) > 1:
+            primary = self.get_primary_track()
+            if primary is not None:
+                self._tracks = {primary.track_id: primary}
+                self._primary_id = primary.track_id
+
+    @property
     def tracks(self) -> list[FingerTrack]:
+        if self._single_hand_mode:
+            primary = self.get_primary_track()
+            return [primary] if primary is not None else []
         return list(self._tracks.values())
+
+    def _select_single_hand_point(
+        self, screen_points: Sequence[tuple[float, float]]
+    ) -> list[tuple[float, float]]:
+        """In single-hand mode, pick only the point closest to the locked primary track (or first)."""
+        if not screen_points:
+            return []
+        if len(screen_points) == 1:
+            return [screen_points[0]]
+        primary = self.get_primary_track()
+        if primary is not None:
+            px, py = primary.smooth_pos
+            closest = min(screen_points, key=lambda pt: math.hypot(pt[0] - px, pt[1] - py))
+            return [closest]
+        return [screen_points[0]]
 
     def update_detections(
         self, screen_points: Sequence[tuple[float, float]], now_s: float
     ) -> None:
         """Associate newly detected screen-space fingertips with active tracks."""
+        if self._single_hand_mode:
+            screen_points = self._select_single_hand_point(screen_points)
+
         dt_det = (
             max(1.0 / 120.0, min(0.25, now_s - self._last_det_s))
             if self._last_det_s is not None
@@ -77,18 +232,17 @@ class FingerTrackManager:
         self._last_det_s = now_s
         self.tick(now_s)
 
-        dist_scale = max(1.0, dt_det / 0.04)
+        dist_scale = max(1.0, dt_det / 0.035)
         max_dist = self._max_match_dist * dist_scale
 
-        # Build all candidate (distance, track_id, det_index) pairs and match greedily.
         pairs: list[tuple[float, int, int]] = []
         for tid, track in self._tracks.items():
             tx, ty = track.smooth_pos
             solo_swipe = (
-                self._allow_fast_solo_swipes
+                (self._allow_fast_solo_swipes or self._single_hand_mode)
                 and len(self._tracks) == len(screen_points) == 1
                 and track.last_seen_s == previous_det_s
-                and dt_det <= 0.07
+                and dt_det <= 0.10
             )
             for idx, (px, py) in enumerate(screen_points):
                 dist = math.hypot(px - tx, py - ty)
@@ -120,22 +274,38 @@ class FingerTrackManager:
 
             track.raw_pos = (rx, ry)
             if track.last_seen_s == previous_det_s:
-                track.smooth_pos = (sx + alpha * (rx - sx), sy + alpha * (ry - sy))
+                new_sx = sx + alpha * (rx - sx)
+                new_sy = sy + alpha * (ry - sy)
+                vx = (new_sx - sx) / dt_det
+                vy = (new_sy - sy) / dt_det
+                track.velocity = (
+                    0.30 * track.velocity[0] + 0.70 * vx,
+                    0.30 * track.velocity[1] + 0.70 * vy,
+                )
+                track.smooth_pos = (new_sx, new_sy)
+                track.display_pos = (new_sx, new_sy)
+                track.emit_tail_along_move(track.display_pos, dt_det)
             else:
-                # Restart at the measured location. Smoothing from the old
-                # point would create a phantom swipe on the following frame.
+                # Re-acquired after missed frame(s): snap cleanly without phantom swipe
                 track.smooth_pos = (rx, ry)
+                track.display_pos = (rx, ry)
+                track.velocity = (0.0, 0.0)
                 speed = 0.0
                 track.reset_slice_segment()
                 track.trail.clear()
+                track._last_tail_emit_pos = (rx, ry)
+                track._prev_tail_dir_pos = None
+
             track.speed_px_s = speed
             track.last_seen_s = now_s
             track.is_new = False
             track.trail.append((*track.smooth_pos, now_s))
 
-        # Unmatched detections spawn fresh tracks with zero-length initial slice segment.
+        # Unmatched detections spawn fresh tracks (suppressed in single-hand mode if 1 already exists)
         for idx, (rx, ry) in enumerate(screen_points):
             if idx in matched_dets:
+                continue
+            if self._single_hand_mode and self._tracks:
                 continue
             tid = self._next_id
             self._next_id += 1
@@ -144,20 +314,25 @@ class FingerTrackManager:
                 raw_pos=(rx, ry),
                 smooth_pos=(rx, ry),
                 prev_slice_pos=(rx, ry),
+                display_pos=(rx, ry),
+                velocity=(0.0, 0.0),
                 speed_px_s=0.0,
                 last_seen_s=now_s,
                 is_new=True,
             )
             track.trail.append((rx, ry, now_s))
+            track.tail_circles.append(
+                TailCircle(x=rx, y=ry, vx=0.0, vy=0.0, base_radius=13.0, age=0.0)
+            )
             self._tracks[tid] = track
 
-        # Coasting tracks do not fabricate motion between missing detections.
         for tid, track in self._tracks.items():
             if tid not in matched_tracks and not track.is_new:
                 track.speed_px_s *= 0.5
+                track.velocity = (track.velocity[0] * 0.5, track.velocity[1] * 0.5)
 
-    def tick(self, now_s: float) -> None:
-        """Expire stale tracks and age out old blade trail points (call once per 60 FPS tick)."""
+    def tick(self, now_s: float, dt: float = 0.0) -> None:
+        """Expire stale tracks, advance 60Hz display prediction & animate circle tail orbs."""
         expired = [
             tid
             for tid, track in self._tracks.items()
@@ -177,6 +352,28 @@ class FingerTrackManager:
         for track in self._tracks.values():
             while len(track.trail) > 1 and track.trail[0][2] < cutoff:
                 track.trail.popleft()
+
+            if dt > 0.0:
+                since_det = now_s - track.last_seen_s
+                # Smooth 60Hz velocity dead-reckoning between 30Hz camera frames (capped to 1 cam interval)
+                if 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
+                    lead_dt = min(dt, 0.020)
+                    dx = track.velocity[0] * lead_dt * 0.58
+                    dy = track.velocity[1] * lead_dt * 0.58
+                    step_mag = math.hypot(dx, dy)
+                    if step_mag > 42.0:
+                        s = 42.0 / step_mag
+                        dx *= s
+                        dy *= s
+                    cur_dx, cur_dy = track.display_pos or track.smooth_pos
+                    pred_x = max(0.0, min(float(config.SCREEN_WIDTH), cur_dx + dx))
+                    pred_y = max(0.0, min(float(config.SCREEN_HEIGHT), cur_dy + dy))
+                    track.display_pos = (pred_x, pred_y)
+                    track.emit_tail_along_move(track.display_pos, dt)
+                else:
+                    track.emit_tail_along_move(track.display_pos or track.smooth_pos, 0.0)
+
+                track.step_tail_animation(dt)
 
     def get_primary_track(self) -> FingerTrack | None:
         """Return sticky primary finger track for single-player and global menus."""
@@ -204,7 +401,6 @@ class FingerTrackManager:
             else:
                 self._p1_id = None
         if p1 is None and left_candidates:
-            # Prefer highest finger (smallest y) or earliest track if none locked yet.
             p1 = min(left_candidates, key=lambda t: (t.smooth_pos[1], t.track_id))
             self._p1_id = p1.track_id
 
@@ -220,6 +416,13 @@ class FingerTrackManager:
             self._p2_id = p2.track_id
 
         return (p1, p2)
+
+    def step_all_tails(self, dt: float) -> None:
+        """Advance circle-tail particle ages on frames where update_detections already ran."""
+        if dt <= 0.0:
+            return
+        for track in self._tracks.values():
+            track.step_tail_animation(dt)
 
     def advance_all_slice_segments(self) -> None:
         for track in self._tracks.values():

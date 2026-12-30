@@ -81,6 +81,32 @@ def test_launch_and_apex_limits():
             assert 70 <= body.pos[0] <= 1210
 
 
+def test_wave_spawner_scatters_arcs_and_staggers_launches():
+    spawner = WaveSpawner(VIEWPORT, random.Random(19))
+    # Verify individual wave items vary across apex heights and horizontal velocities
+    multi_vx_waves = 0
+    wide_apex_waves = 0
+    for _ in range(20):
+        wave = spawner.launch_wave()
+        vxs = [b.velocity[0] for b in wave]
+        apexes = [b.pos[1] - (b.velocity[1] ** 2) / (2 * b.gravity) for b in wave]
+        if max(vxs) - min(vxs) > 120:
+            multi_vx_waves += 1
+        if max(apexes) - min(apexes) > 70:
+            wide_apex_waves += 1
+    assert multi_vx_waves >= 18
+    assert wide_apex_waves >= 18
+
+    # Verify update(dt) staggers releases instead of dumping all items in 1 frame
+    spawner2 = WaveSpawner(VIEWPORT, random.Random(21))
+    first_frame = spawner2.update(1 / 60)
+    assert len(first_frame) == 1
+    total_released = len(first_frame)
+    for _ in range(60):  # 1.0 second window
+        total_released += len(spawner2.update(1 / 60))
+    assert total_released >= 3
+
+
 def test_fast_tracked_swipe_slices_cluster_once_and_ignores_bomb(sandbox):
     bomb = Bomb((400, 360), (0, 0))
     sandbox.targets = [bomb] + [

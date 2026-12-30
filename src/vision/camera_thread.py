@@ -107,9 +107,12 @@ class CameraCaptureThread(threading.Thread):
         for backend in backends:
             cap = cv2.VideoCapture(self._camera_index, backend)
             if cap is not None and cap.isOpened():
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                mjpg = cv2.VideoWriter_fourcc(*"MJPG")
+                cap.set(cv2.CAP_PROP_FOURCC, mjpg)
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._req_width)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._req_height)
+                # Re-assert MJPG + FPS after resolution change (Windows UVC drivers often reset to 30Hz YUY2)
+                cap.set(cv2.CAP_PROP_FOURCC, mjpg)
                 cap.set(cv2.CAP_PROP_FPS, self._req_fps)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 return cap

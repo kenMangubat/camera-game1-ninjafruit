@@ -67,4 +67,4 @@ class CoverCropMapper:
         raw_surf = pygame.image.frombuffer(rgb_frame, (w, h), "RGB")
         src_x, src_y, src_w, src_h = mapper.source_crop_rect()
         cropped = raw_surf.subsurface(pygame.Rect(src_x, src_y, src_w, src_h))
-        return pygame.transform.scale(cropped, (self.screen_width, self.screen_height))
+        return pygame.transform.smoothscale(cropped, (self.screen_width, self.screen_height))

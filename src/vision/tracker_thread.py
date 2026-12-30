@@ -49,20 +49,31 @@ class HandTrackerThread(threading.Thread):
         landmarks_slot: LatestLandmarksSlot,
         stop_event: threading.Event,
         model_path: Path = config.HAND_MODEL_PATH,
-        num_hands: int = config.MP_NUM_HANDS,
+        num_hands: int = config.MP_SINGLE_HANDS,
     ) -> None:
         super().__init__(name="HandTrackerThread", daemon=True)
         self._frame_slot = frame_slot
         self._landmarks_slot = landmarks_slot
         self._stop_event = stop_event
         self._model_path = Path(model_path)
-        self._num_hands = num_hands
 
         self._meta_lock = threading.Lock()
+        self._desired_num_hands: int = max(1, int(num_hands))
         self._fps: float = 0.0
         self._error: str | None = None
         self._last_timestamp_ms: int = 0
         self._det_seq: int = 0
+
+    def set_max_hands(self, num_hands: int) -> None:
+        """Dynamically switch between 1-hand fast crop-tracking (SP/Menu) and multi-hand (1v1)."""
+        target = max(1, int(num_hands))
+        with self._meta_lock:
+            self._desired_num_hands = target
+
+    @property
+    def max_hands(self) -> int:
+        with self._meta_lock:
+            return self._desired_num_hands
 
     @property
     def fps(self) -> float:
@@ -82,7 +93,7 @@ class HandTrackerThread(threading.Thread):
         with self._meta_lock:
             self._error = message
 
-    def _create_landmarker(self) -> mp_vision.HandLandmarker:
+    def _create_landmarker(self, num_hands: int) -> mp_vision.HandLandmarker:
         if not self._model_path.exists():
             raise FileNotFoundError(
                 f"HandLandmarker model not found at {self._model_path}. "
@@ -91,7 +102,7 @@ class HandTrackerThread(threading.Thread):
         options = mp_vision.HandLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(self._model_path)),
             running_mode=mp_vision.RunningMode.VIDEO,
-            num_hands=self._num_hands,
+            num_hands=num_hands,
             min_hand_detection_confidence=config.MP_MIN_DETECTION_CONF,
             min_hand_presence_confidence=config.MP_MIN_PRESENCE_CONF,
             min_tracking_confidence=config.MP_MIN_TRACKING_CONF,
@@ -100,8 +111,9 @@ class HandTrackerThread(threading.Thread):
 
     def run(self) -> None:
         landmarker: mp_vision.HandLandmarker | None = None
+        active_hands = self.max_hands
         try:
-            landmarker = self._create_landmarker()
+            landmarker = self._create_landmarker(active_hands)
         except Exception as exc:
             self._set_error(str(exc))
             return
@@ -112,6 +124,15 @@ class HandTrackerThread(threading.Thread):
 
         try:
             while not self._stop_event.is_set():
+                desired_hands = self.max_hands
+                if desired_hands != active_hands:
+                    try:
+                        landmarker.close()
+                    except Exception:
+                        pass
+                    active_hands = desired_hands
+                    landmarker = self._create_landmarker(active_hands)
+
                 frame = self._frame_slot.wait_for_new(last_frame_seq, timeout=0.1)
                 if frame is None:
                     continue

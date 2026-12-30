@@ -22,6 +22,9 @@ class BaseState(ABC):
     def on_exit(self) -> None:
         """Called right before GameApp leaves this state."""
 
+    def on_display_resize(self) -> None:
+        """Called when display resolution / HiDPI scale changes (e.g., F11 toggle)."""
+
     def handle_event(self, event: pygame.event.Event) -> None:
         """Optional handler for state-specific keyboard/system events."""
 

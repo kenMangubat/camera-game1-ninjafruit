@@ -9,7 +9,7 @@ from src import config
 from src.core.sandbox import SlicingSandbox
 from src.states.base_state import BaseState
 from src.ui.hover_button import HoverButton, active_dwell_indicator
-from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle, draw_text_outlined
+from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle, draw_glass_panel
 
 if TYPE_CHECKING:
     from src.app import GameApp
@@ -21,16 +21,27 @@ class PlaySPState(BaseState):
     def __init__(self, app: GameApp) -> None:
         super().__init__(app)
         self.sandbox: SlicingSandbox | None = None
+        # Compact, razor-sharp frosted pill tucked flush into the bottom-right corner
         self.menu_button = HoverButton(
-            pygame.Rect(1020, 140, 150, 56),
+            pygame.Rect(config.SCREEN_WIDTH - 150, config.SCREEN_HEIGHT - 58, 128, 42),
             label="MENU",
-            accent_color=Colors.BLADE_P1_GLOW,
+            accent_color=Colors.HERO_ACCENT_CYAN,
             icon="back",
             action_id="menu",
+            ghost=True,
+            border_radius=21,
+            hysteresis_px=6,
         )
 
+    def on_display_resize(self) -> None:
+        if self.sandbox is not None:
+            self.sandbox.sprites = self.app.sprites
+
     def on_enter(self, **kwargs) -> None:
-        self.sandbox = SlicingSandbox(pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
+        self.sandbox = SlicingSandbox(
+            pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT),
+            sprites=self.app.sprites,
+        )
         self.menu_button.reset()
         self.app.audio.set_bgm_ducked(False)
 
@@ -40,8 +51,9 @@ class PlaySPState(BaseState):
 
     def update(self, dt: float, now_s: float, has_new_det: bool) -> None:
         assert self.sandbox is not None
+        # Strict Single-Player rule: ONLY ONE active primary finger can hover or slice
         primary = self.app.track_manager.get_primary_track()
-        finger_pos = primary.smooth_pos if primary is not None else None
+        finger_pos = (primary.display_pos or primary.smooth_pos) if primary is not None else None
 
         triggered = self.menu_button.update(finger_pos, dt)
         if self.menu_button.just_entered_hover:
@@ -54,48 +66,64 @@ class PlaySPState(BaseState):
 
         swipes = None
         if has_new_det:
-            swipes = [
-                (t.prev_slice_pos, t.smooth_pos, t.speed_px_s)
-                for t in self.app.track_manager.tracks
-                if t.last_seen_s == now_s
-            ]
+            if primary is not None and primary.last_seen_s == now_s:
+                swipes = [(primary.prev_slice_pos, primary.smooth_pos, primary.speed_px_s)]
+            else:
+                swipes = []
         self.sandbox.update(dt, swipes)
         for _ in range(min(self.sandbox.last_sliced_count, 3)):
             self.app.audio.play_cut()
         if self.sandbox.last_combo_count >= config.COMBO_MIN_COUNT:
             self.app.audio.play_combo()
 
+    def _draw_corner_legend(self, screen: pygame.Surface) -> None:
+        sc = self.app.scaler
+        screen_hint = "F11 Windowed" if self.app.fullscreen else "F11 Fullscreen"
+        mute_hint = "M Unmute" if self.app.audio.muted else "M Mute"
+        text = f"Esc Menu   •   {screen_hint}   •   F10 Minimize   •   {mute_hint}"
+        txt_surf = self.app.fonts.pill_label.render(text, True, Colors.TEXT_BRIGHT_SECONDARY)
+        logical_w = int(round((txt_surf.get_width() + sc.px(28)) / sc.scale))
+        p_rect = draw_glass_panel(
+            screen,
+            pygame.Rect(22, config.SCREEN_HEIGHT - 54, logical_w, 36),
+            fill=(10, 17, 32, 152),
+            border=(148, 163, 184, 72),
+            border_width=1,
+            border_radius=18,
+            shadow=False,
+            scaler=sc,
+        )
+        screen.blit(txt_surf, txt_surf.get_rect(center=p_rect.center))
+
     def render(
         self, screen: pygame.Surface, effects_surf: pygame.Surface, now_s: float
     ) -> None:
         assert self.sandbox is not None
-        self.sandbox.draw(screen, effects_surf, now_s)
+        sc = self.app.scaler
+        self.sandbox.draw(screen, effects_surf, now_s, scaler=sc)
 
-        active_tracks = self.app.track_manager.tracks
-        for track in active_tracks:
-            draw_blade_trail(effects_surf, track, Colors.BLADE_P1_GLOW, Colors.BLADE_P1_CORE)
+        # Render strictly ONE primary finger blade + animated circle tail in Single-Player
+        primary = self.app.track_manager.get_primary_track()
+        if primary is not None:
+            draw_blade_trail(
+                effects_surf, primary, Colors.BLADE_P1_GLOW, Colors.BLADE_P1_CORE, scaler=sc
+            )
         screen.blit(effects_surf, (0, 0))
 
-        self.menu_button.draw(screen, self.app.fonts, label_font=self.app.fonts.quiz_choice_sp)
-        draw_text_outlined(
-            screen,
-            self.app.fonts.caption,
-            "Sandbox Mode (Full SP HUD & Bombs in Phases 7–8)  •  Hold MENU 1s or press Esc",
-            Colors.TEXT_SECONDARY,
-            (config.SPLIT_X, config.SCREEN_HEIGHT - 28),
-            anchor="center",
-            outline_px=1,
+        # Crisp, unobtrusive bottom-corner controls at native 1:1 monitor resolution
+        self.menu_button.draw(
+            screen, self.app.fonts, scaler=sc, label_font=self.app.fonts.btn_compact
         )
+        self._draw_corner_legend(screen)
 
-        primary = self.app.track_manager.get_primary_track()
-        dwell_progress, dwell_accent = active_dwell_indicator([self.menu_button])
-        for track in active_tracks:
-            is_primary = primary is not None and track.track_id == primary.track_id
+        if primary is not None:
+            dwell_progress, dwell_accent = active_dwell_indicator([self.menu_button])
             draw_fingertip_reticle(
                 screen,
-                track.smooth_pos,
+                primary.display_pos or primary.smooth_pos,
                 Colors.BLADE_P1_GLOW,
                 Colors.BLADE_P1_CORE,
-                dwell_progress=dwell_progress if is_primary else 0.0,
-                dwell_accent=dwell_accent if is_primary else None,
+                dwell_progress=dwell_progress,
+                dwell_accent=dwell_accent,
+                scaler=sc,
             )

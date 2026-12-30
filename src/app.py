@@ -1,6 +1,7 @@
-"""GameApp: owns the Pygame display and clock, vision pipeline, audio and the active state. See ARCHITECTURE.md 10. (Task 5)"""
+"""GameApp: native HiDPI 60 FPS display controller, vision pipeline, audio and states."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -10,7 +11,14 @@ from src import config
 from src.audio import AudioManager
 from src.states import BaseState, MenuState, Play1v1State, PlaySPState
 from src.ui.art_baker import bake_sprites
-from src.ui.theme import Colors, FontBook, build_twilight_vignette, draw_glass_panel
+from src.ui.theme import (
+    Colors,
+    FontBook,
+    UIScaler,
+    build_twilight_vignette,
+    draw_glass_panel,
+    enable_windows_dpi_awareness,
+)
 from src.vision import (
     CameraCaptureThread,
     CameraStatus,
@@ -23,56 +31,69 @@ from src.vision import (
 
 
 class GameApp:
-    """Top-level 60 FPS application controller owning display, vision threads, audio, and states."""
+    """Top-level 60 FPS application controller rendering at 1:1 native physical monitor pixels."""
 
     def __init__(
         self,
         *,
         start_vision: bool = True,
         start_audio: bool = True,
+        start_fullscreen: bool = config.DEFAULT_FULLSCREEN,
         initial_state: str = "menu",
     ) -> None:
         self._start_vision = start_vision
         self._start_audio = start_audio
         self._initial_state = initial_state
 
+        enable_windows_dpi_awareness()
         AudioManager.pre_init_mixer()
         pygame.init()
 
         self.fullscreen: bool = False
+        self.is_minimized: bool = False
         self.show_debug_fps: bool = False
-        self.screen = pygame.display.set_mode(
-            (config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SCALED
-        )
+        self.scaler: UIScaler = UIScaler()
+        self._last_ar_rgb = None
+
+        self.screen = self._open_surface(start_fullscreen)
         pygame.display.set_caption(config.WINDOW_TITLE)
         self.clock = pygame.time.Clock()
 
-        self.fonts = FontBook()
-        self.sprites = bake_sprites()
+        self.fonts = FontBook(scale=self.scaler.scale)
+        self.sprites = bake_sprites(pixel_scale=self.scaler.scale)
         self.audio = AudioManager(auto_generate=start_audio)
         self.high_score: int = 0
 
-        self._twilight_overlay = build_twilight_vignette(
-            config.SCREEN_WIDTH, config.SCREEN_HEIGHT
-        )
-        self._effects_surf = pygame.Surface(
-            (config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA
-        )
-        self._cached_ar_backdrop = pygame.Surface(
-            (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
-        )
+        phys_w, phys_h = self.screen.get_size()
+        self._twilight_overlay = build_twilight_vignette(phys_w, phys_h)
+        self._effects_surf = pygame.Surface((phys_w, phys_h), pygame.SRCALPHA)
+        self._cached_ar_backdrop = pygame.Surface((phys_w, phys_h))
         self._cached_ar_backdrop.fill(Colors.BG_FALLBACK_DARK)
 
-        # Vision pipeline (always created; background threads only started if start_vision=True)
+        # Vision pipeline (landmarks map to 1280x720 logical space; video backdrop maps to physical view)
         self._stop_event = threading.Event()
         self._frame_slot = LatestFrameSlot()
         self._landmarks_slot = LatestLandmarksSlot()
         self._camera_thread: CameraCaptureThread | None = None
         self._tracker_thread: HandTrackerThread | None = None
-        self._mapper = CoverCropMapper(config.CAMERA_REQ_WIDTH, config.CAMERA_REQ_HEIGHT)
+        self._logical_mapper = CoverCropMapper(
+            config.CAMERA_REQ_WIDTH,
+            config.CAMERA_REQ_HEIGHT,
+            config.SCREEN_WIDTH,
+            config.SCREEN_HEIGHT,
+        )
+        self._video_mapper = CoverCropMapper(
+            config.CAMERA_REQ_WIDTH,
+            config.CAMERA_REQ_HEIGHT,
+            self.scaler.view_width,
+            self.scaler.view_height,
+        )
         self._last_frame_seq: int = 0
         self._last_det_seq: int = 0
-        self.track_manager = FingerTrackManager(allow_fast_solo_swipes=True)
+        self.track_manager = FingerTrackManager(
+            allow_fast_solo_swipes=True,
+            single_hand_mode=True,
+        )
 
         self.states: dict[str, BaseState] = {}
         self.active_state_name: str = ""
@@ -87,6 +108,57 @@ class GameApp:
             "play_sp": PlaySPState(self),
             "play_1v1": Play1v1State(self),
         }
+
+    def _open_surface(self, fullscreen: bool) -> pygame.Surface:
+        """Open a 1:1 native physical-pixel display surface (never bilinearly stretched by SCALED)."""
+        is_dummy = os.environ.get("SDL_VIDEODRIVER") == "dummy"
+        if fullscreen:
+            try:
+                if is_dummy:
+                    target_size = (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
+                else:
+                    desktop_sizes = pygame.display.get_desktop_sizes()
+                    target_size = (
+                        desktop_sizes[0]
+                        if desktop_sizes
+                        else (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
+                    )
+                surf = pygame.display.set_mode(target_size, pygame.FULLSCREEN)
+                self.fullscreen = True
+                self.scaler = UIScaler.for_surface(*surf.get_size())
+                return surf
+            except pygame.error:
+                pass
+
+        surf = pygame.display.set_mode((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), 0)
+        self.fullscreen = False
+        self.scaler = UIScaler.for_surface(*surf.get_size())
+        return surf
+
+    def _rebuild_display_resources(self) -> None:
+        phys_w, phys_h = self.screen.get_size()
+        self.fonts = FontBook(scale=self.scaler.scale)
+        self.sprites = bake_sprites(pixel_scale=self.scaler.scale)
+        self._twilight_overlay = build_twilight_vignette(phys_w, phys_h)
+        self._effects_surf = pygame.Surface((phys_w, phys_h), pygame.SRCALPHA)
+        self._cached_ar_backdrop = pygame.Surface((phys_w, phys_h))
+        self._cached_ar_backdrop.fill(Colors.BG_FALLBACK_DARK)
+        self._video_mapper = CoverCropMapper(
+            self._logical_mapper.cam_width,
+            self._logical_mapper.cam_height,
+            self.scaler.view_width,
+            self.scaler.view_height,
+        )
+        if self._last_ar_rgb is not None:
+            self._refresh_ar_backdrop(self._last_ar_rgb)
+        for state in self.states.values():
+            state.on_display_resize()
+
+    def _refresh_ar_backdrop(self, rgb_frame) -> None:
+        self._cached_ar_backdrop.fill(Colors.BG_FALLBACK_DARK)
+        ar_surf = self._video_mapper.frame_to_surface(rgb_frame)
+        self._cached_ar_backdrop.blit(ar_surf, (self.scaler.offset_x, self.scaler.offset_y))
+        self._cached_ar_backdrop.blit(self._twilight_overlay, (0, 0))
 
     @property
     def camera_status(self) -> CameraStatus:
@@ -106,11 +178,20 @@ class GameApp:
     def tracker_error(self) -> str | None:
         return self._tracker_thread.error if self._tracker_thread is not None else None
 
+    def set_hand_mode(self, *, single_hand: bool) -> None:
+        """Enforce 1-hand fast tracking for Menu/SP and multi-hand only in 1v1."""
+        self.track_manager.set_single_hand_mode(single_hand)
+        if self._tracker_thread is not None:
+            self._tracker_thread.set_max_hands(
+                config.MP_SINGLE_HANDS if single_hand else config.MP_NUM_HANDS
+            )
+
     def change_state(self, state_name: str, **kwargs) -> None:
         if state_name not in self.states:
             raise KeyError(f"Unknown game state: {state_name!r}")
         if self.active_state is not None:
             self.active_state.on_exit()
+        self.set_hand_mode(single_hand=(state_name != "play_1v1"))
         self.track_manager.reset_all_slice_segments()
         self.active_state_name = state_name
         self.active_state = self.states[state_name]
@@ -120,41 +201,66 @@ class GameApp:
         self.running = False
 
     def _toggle_fullscreen(self) -> None:
-        self.fullscreen = not self.fullscreen
-        flags = pygame.SCALED | (pygame.FULLSCREEN if self.fullscreen else 0)
-        self.screen = pygame.display.set_mode(
-            (config.SCREEN_WIDTH, config.SCREEN_HEIGHT), flags
-        )
+        prev_scale = self.scaler.scale
+        prev_size = self.screen.get_size()
+        self.screen = self._open_surface(not self.fullscreen)
+        if self.screen.get_size() != prev_size or self.scaler.scale != prev_scale:
+            self._rebuild_display_resources()
 
-    def _poll_vision(self, now_s: float) -> bool:
+    def minimize_window(self) -> None:
+        """Minimize the game to the OS taskbar and pause gameplay until restored."""
+        try:
+            pygame.display.iconify()
+        except pygame.error:
+            pass
+        self._on_minimized()
+
+    def _on_minimized(self) -> None:
+        if not self.is_minimized:
+            self.is_minimized = True
+            self.audio.pause_bgm()
+
+    def _on_restored(self) -> None:
+        if self.is_minimized:
+            self.is_minimized = False
+            self.track_manager.reset_all_slice_segments()
+            self.audio.unpause_bgm()
+
+    def _poll_vision(self, now_s: float, dt: float) -> bool:
         """Poll latest camera frame & landmark detection. Returns True if a new detection arrived."""
         frame_snap = self._frame_slot.get()
         if frame_snap is not None and frame_snap.seq_id > self._last_frame_seq:
             self._last_frame_seq = frame_snap.seq_id
             if (
-                frame_snap.width != self._mapper.cam_width
-                or frame_snap.height != self._mapper.cam_height
+                frame_snap.width != self._logical_mapper.cam_width
+                or frame_snap.height != self._logical_mapper.cam_height
             ):
-                self._mapper = CoverCropMapper(
+                self._logical_mapper = CoverCropMapper(
                     frame_snap.width,
                     frame_snap.height,
                     config.SCREEN_WIDTH,
                     config.SCREEN_HEIGHT,
                 )
-            ar_surf = self._mapper.frame_to_surface(frame_snap.rgb_frame)
-            self._cached_ar_backdrop.blit(ar_surf, (0, 0))
-            self._cached_ar_backdrop.blit(self._twilight_overlay, (0, 0))
+                self._video_mapper = CoverCropMapper(
+                    frame_snap.width,
+                    frame_snap.height,
+                    self.scaler.view_width,
+                    self.scaler.view_height,
+                )
+            self._last_ar_rgb = frame_snap.rgb_frame
+            self._refresh_ar_backdrop(frame_snap.rgb_frame)
         elif self._camera_thread is not None and self.camera_status == CameraStatus.DISCONNECTED:
+            self._last_ar_rgb = None
             self._cached_ar_backdrop.fill(Colors.BG_FALLBACK_DARK)
 
         det_snap = self._landmarks_slot.get()
         if det_snap is not None and det_snap.det_seq > self._last_det_seq:
             self._last_det_seq = det_snap.det_seq
             det_mapper = (
-                self._mapper
+                self._logical_mapper
                 if (
-                    det_snap.frame_width == self._mapper.cam_width
-                    and det_snap.frame_height == self._mapper.cam_height
+                    det_snap.frame_width == self._logical_mapper.cam_width
+                    and det_snap.frame_height == self._logical_mapper.cam_height
                 )
                 else CoverCropMapper(
                     det_snap.frame_width,
@@ -167,43 +273,62 @@ class GameApp:
                 det_mapper.map_normalized(u, v) for (u, v) in det_snap.fingertips_norm
             ]
             self.track_manager.update_detections(screen_pts, now_s)
+            self.track_manager.step_all_tails(dt)
             return True
 
-        self.track_manager.tick(now_s)
+        self.track_manager.tick(now_s, dt=dt)
         return False
 
     def _draw_debug_overlay(self) -> None:
-        rect = pygame.Rect(config.SCREEN_WIDTH - 420, 20, 396, 36)
-        draw_glass_panel(self.screen, rect, border_radius=12, shadow=False)
+        logical_rect = pygame.Rect(config.SCREEN_WIDTH - 410, 22, 382, 38)
+        p_rect = draw_glass_panel(
+            self.screen,
+            logical_rect,
+            border=(56, 189, 248, 130),
+            border_radius=19,
+            shadow=False,
+            scaler=self.scaler,
+        )
         fps_text = (
             f"RND {self.clock.get_fps():4.1f}  |  "
             f"CAM {self.camera_fps:4.1f}  |  "
             f"TRK {self.tracker_fps:4.1f} FPS"
         )
         surf = self.fonts.mono_small.render(fps_text, True, Colors.TEXT_PRIMARY)
-        self.screen.blit(surf, surf.get_rect(center=rect.center))
+        self.screen.blit(surf, surf.get_rect(center=p_rect.center))
 
     def step(self, dt: float, now_s: float) -> None:
         """Advance one single frame (used by run() and headless integration tests)."""
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.request_quit()
+            elif event.type == pygame.WINDOWMINIMIZED:
+                self._on_minimized()
+            elif event.type in (pygame.WINDOWRESTORED, pygame.WINDOWFOCUSGAINED):
+                if self.is_minimized:
+                    self._on_restored()
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_F11:
+                alt_enter = (
+                    event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)
+                    and bool(event.mod & pygame.KMOD_ALT)
+                )
+                if event.key == pygame.K_F11 or alt_enter:
                     self._toggle_fullscreen()
+                elif event.key == pygame.K_F10:
+                    self.minimize_window()
                 elif event.key == pygame.K_F3:
                     self.show_debug_fps = not self.show_debug_fps
                 elif event.key == pygame.K_m:
                     self.audio.toggle_mute()
-                elif self.active_state is not None:
+                elif not self.is_minimized and self.active_state is not None:
                     self.active_state.handle_event(event)
-            elif self.active_state is not None:
+            elif not self.is_minimized and self.active_state is not None:
                 self.active_state.handle_event(event)
 
-        if not self.running:
+        if not self.running or self.is_minimized:
             return
 
-        has_new_det = self._poll_vision(now_s)
+        has_new_det = self._poll_vision(now_s, dt)
         if self.active_state is not None:
             self.active_state.update(dt, now_s, has_new_det)
         self.track_manager.advance_all_slice_segments()
@@ -258,7 +383,8 @@ class GameApp:
         try:
             self.start()
             while self.running:
-                dt = min(self.clock.tick(config.TARGET_FPS) / 1000.0, config.MAX_DT)
+                target_fps = 15 if self.is_minimized else config.TARGET_FPS
+                dt = min(self.clock.tick(target_fps) / 1000.0, config.MAX_DT)
                 now_s = time.perf_counter()
                 self.step(dt, now_s)
         finally:
