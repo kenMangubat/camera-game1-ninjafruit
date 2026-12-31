@@ -285,7 +285,7 @@ Each `PlayerArena` encapsulates its own `viewport_rect`, `entities`, `particles`
   - **Bomb Spawn Probability** (per wave): scales from `15%` (`0–15s`) up to `40%` cap (`75s+`), max `1` bomb per wave below `45s` and max `2` bombs per wave thereafter.
   - **Gravity / Speed Multiplier $s_g$**: scales smoothly from `1.00` to `1.32` over `90s` (with initial upward velocity scaled by $\sqrt{s_g}$ so apex heights remain reachable while flight time tightens).
 - **1v1 Fair Wave Schedule**:
-  - Uses a fixed mid-high arcade pace over the `60s` match (`wave_interval`: `1.35s` $\rightarrow$ `0.95s`; `2–4` fruits/wave; `28%` bomb wave chance).
+  - Each lane starts with two single-fruit waves without bombs. Later waves launch one or two fruit, with a 20% chance per wave of launching one fruit followed by a bomb instead. Waves start 2.70 seconds apart and gradually approach 2.40 seconds apart. The second launch follows the first by 0.50 seconds. At most two objects can be airborne in each lane.
   - A shared `MatchWaveSeed` generates an indexed list of normalized wave descriptors (`norm_x ∈ [0.15, 0.85]`, `norm_vx`, `apex_ratio`, `entity_kind`), which each `PlayerArena` consumes by wave index when `RUNNING` so both sides experience identical scoring potential inside their `640×720` lanes.
 - **Scoring & Combos**:
   - Every sliced fruit awards **`+10` points**.

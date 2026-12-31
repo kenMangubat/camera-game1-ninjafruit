@@ -14,6 +14,10 @@ from src.core.entities import Bomb, Fruit, FRUIT_RADII
 class WaveSpawner:
     """Launches scattered fruits with progressive 5-tier pacing so early play is never overwhelming."""
 
+    # Keep each launch slot farther apart than the longest duel flight (~2.3s).
+    DUEL_INTERVAL_S = (2.40, 2.70)
+    DUEL_STAGGER_S = 0.50
+
     def __init__(
         self,
         viewport: pygame.Rect,
@@ -45,7 +49,7 @@ class WaveSpawner:
     def _tier_params(self) -> tuple[tuple[int, ...], tuple[float, float], float, float, int]:
         """Return (fruit_count_choices, interval_range_s, gravity_scale, bomb_prob, max_active)."""
         if self.duel:
-            return ((2, 3, 4), (0.95, 1.35), 1.02, 0.28, 10)
+            return ((1, 2), self.DUEL_INTERVAL_S, 1.02, 0.20, 2)
         t = self.tier
         if t == 1:
             return ((1, 1, 1, 2), (2.15, 2.65), 0.90, 0.12, 3)
@@ -103,7 +107,10 @@ class WaveSpawner:
             kinds = rng.sample(all_kinds, fruit_count)
 
         if self.enable_bombs and rng.random() < bomb_prob:
-            kinds.insert(rng.randint(0, len(kinds)), "bomb")
+            if self.duel:
+                kinds = [kinds[0], "bomb"]
+            else:
+                kinds.insert(rng.randint(0, len(kinds)), "bomb")
 
         margin = self.viewport.width * 0.15 if self.duel else 70
         left = self.viewport.left + margin
@@ -178,10 +185,18 @@ class MatchWaveSeed:
                              rng, enable_bombs=True, duel=True)
         events = []
         now = 0.0
+        fastest, slowest = source.DUEL_INTERVAL_S
+        wave_index = 0
         while now < config.MATCH_1V1_DURATION_S:
-            for i, body in enumerate(source.launch_wave()):
-                events.append((now + i * 0.14, body))
-            now += 1.35 - 0.40 * now / config.MATCH_1V1_DURATION_S
+            # Give each player a single fruit to aim at on the first two waves.
+            source.enable_bombs = wave_index >= 2
+            wave = source.launch_wave(count_override=1 if wave_index < 2 else None)
+            wave_index += 1
+            for i, body in enumerate(wave):
+                launch = now + i * source.DUEL_STAGGER_S
+                if launch < config.MATCH_1V1_DURATION_S:
+                    events.append((launch, body))
+            now += slowest - (slowest - fastest) * now / config.MATCH_1V1_DURATION_S
         return cls(tuple(events))
 
 

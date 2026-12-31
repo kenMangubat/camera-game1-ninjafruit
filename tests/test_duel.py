@@ -57,13 +57,47 @@ def test_identical_wave_schedule_despite_independent_updates():
     left, right = [MatchSpawner(pygame.Rect(x, 0, 640, 720), schedule) for x in (0, 640)]
     a = [body for _ in range(1800) for body in left.update(1/30, 7)]
     b = [body for _ in range(3600) for body in right.update(1/60, 1)]
-    assert len(a) == len(b) > 100 and any(isinstance(t, Bomb) for t in a)
+    assert len(a) == len(b) == len(schedule.events)
+    assert any(isinstance(t, Bomb) for t in a)
     for first, second in zip(a, b):
         assert first is not second
         assert getattr(first, "kind", "bomb") == getattr(second, "kind", "bomb")
         assert second.pos == pytest.approx((first.pos[0]+640, first.pos[1]))
         assert second.prev_pos == second.pos
         assert first.velocity == second.velocity
+
+
+def test_duel_waves_start_gently_and_stay_small():
+    for seed in range(20):
+        waves = []
+        previous = None
+        for when, body in MatchWaveSeed.generate(seed).events:
+            if previous is None or when - previous > 1:
+                if waves:
+                    assert 2.40 <= when - waves[-1][0] <= 2.70
+                assert isinstance(body, Fruit)
+                waves.append([when, 1])
+            else:
+                assert when - previous == pytest.approx(0.50)
+                waves[-1][1] += 1
+            previous = when
+        assert len(waves) == 24
+        assert [count for _, count in waves[:2]] == [1, 1]
+        assert all(1 <= count <= 2 for _, count in waves)
+
+
+def test_duel_never_crowds_a_lane_even_without_slicing():
+    lane = pygame.Rect(0, 0, 640, 720)
+    for seed in range(20):
+        spawner = MatchSpawner(lane, MatchWaveSeed.generate(seed))
+        active = []
+        for _ in range(60 * 30):
+            active.extend(spawner.update(1/30))
+            assert len(active) <= 2
+            assert sum(isinstance(body, Bomb) for body in active) <= 1
+            for body in active:
+                body.update(1/30)
+            active = [body for body in active if not body.fallen(lane.bottom + 54)]
 
 
 def test_full_clock_reaches_tie_and_minimizing_freezes_it(app):
