@@ -224,7 +224,7 @@ class MenuState(BaseState):
         self._draw_hero_header(screen)
         draw_text_crisp(
             screen, self.app.fonts.caption,
-            "Personal profile active   /   T to retrain" if self.app.profile else "T   /   Train finger tracking",
+            "Personal profile active   /   T for training dashboard" if self.app.profile else "T   /   Train finger tracking",
             Colors.TEXT_BRIGHT_SECONDARY, sc.pt((640, 638)), anchor="center",
         )
 

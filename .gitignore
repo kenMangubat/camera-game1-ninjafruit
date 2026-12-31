@@ -7,3 +7,4 @@ assets/models/*.task
 assets/sounds/*.wav
 # Local fingertip training summaries and fitted profile
 data/finger_*.json*
+data/finger_profile_sessions/

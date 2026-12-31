@@ -13,7 +13,7 @@ from src.ui.calibration_gate import CalibrationGate
 from src.ui.hover_button import HoverButton, active_dwell_indicator
 from src.ui.hud import draw_sp_hud
 from src.ui.quiz_overlay import QuizOverlay
-from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle, draw_glass_panel
+from src.ui.theme import Colors, draw_blade_trail, draw_fingertip_reticle
 
 if TYPE_CHECKING:
     from src.app import GameApp
@@ -55,8 +55,6 @@ class PlaySPState(BaseState):
             enable_bombs=True,
         )
         self.calibration_gate.reset()
-        self._tracking_started = False
-        self._tracking_lost_s = 0.0
         self.app.set_finger_calibration(True)
         self.menu_button.reset()
         self.app.audio.set_bgm_ducked(False)
@@ -99,27 +97,12 @@ class PlaySPState(BaseState):
         if self.calibration_gate.just_ticked_second:
             self.app.audio.play_quiz_tick()
         if self.calibration_gate.just_completed:
-            self._tracking_started = True
             self.app.set_finger_calibration(False)
             self.app.audio.play_button_confirm()
             self.app.track_manager.reset_all_slice_segments()
             return
         if not ready:
             return
-
-        if self.arena.sub_state == "running":
-            if finger_pos is not None:
-                self._tracking_started = True
-                if self._tracking_lost_s >= config.SWIPE_RECOVERY_S:
-                    self.arena.miss_grace_s = config.TRACKING_RESUME_GRACE_S
-                self._tracking_lost_s = 0.0
-            elif self._tracking_started:
-                # Keep fruit and its previous collision position where the player
-                # last saw them. A confirmed return may still finish the swipe.
-                self._tracking_lost_s += dt
-                if not self.app.frame_swipes:
-                    return
-                dt = 0.0  # Resolve earlier real movements but freeze falling fruit.
 
         swipes = self.app.frame_swipes or None
         if has_new_det and swipes is None:
@@ -178,19 +161,6 @@ class PlaySPState(BaseState):
 
         # 5-second Calibration card (or brief 'SLICE!' burst)
         self.calibration_gate.draw(screen, self.app.fonts, now_s, scaler=sc)
-
-        if self._tracking_lost_s >= config.TRACKING_PAUSE_NOTICE_S:
-            panel = draw_glass_panel(
-                screen, pygame.Rect(390, 285, 500, 126),
-                fill=(10, 18, 34, 235), border=(*Colors.ACCENT_GOLD, 180), scaler=sc,
-            )
-            for text, font, color, offset in (
-                ("Tracking paused", self.app.fonts.quiz_prompt_sp, Colors.ACCENT_GOLD, -19),
-                ("Show your index finger to resume", self.app.fonts.caption, Colors.TEXT_PRIMARY, 20),
-            ):
-                label = font.render(text, True, color)
-                center = panel.centerx, panel.centery + round(offset * sc.scale)
-                screen.blit(label, label.get_rect(center=center))
 
         # Single-hand blade trail
         primary = self.app.track_manager.get_primary_track()

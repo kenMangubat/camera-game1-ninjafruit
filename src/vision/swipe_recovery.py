@@ -9,7 +9,7 @@ import numpy as np
 
 from src import config
 from src.vision.camera_thread import FrameSnapshot
-from src.vision.index_pose import Features, IndexPoseModel, JOINTS, features
+from src.vision.index_pose import Features, IndexPoseModel, JOINTS
 from src.vision.personalization import FingerProfile
 
 
@@ -73,13 +73,14 @@ class SwipeRecovery:
             return
         xy = [(landmarks[i].x * frame.width, landmarks[i].y * frame.height) for i in JOINTS]
         xyz = [(world[i].x, world[i].y, world[i].z) for i in JOINTS] if len(world) == 21 else []
-        if self.pose.extended(xy, xyz, calibrating=calibrating):
+        sample, extended = self.pose.measure(xy, xyz, calibrating=calibrating)
+        if extended:
             if previous and self._crossed(previous, frame, xy[4]):
                 self.confirmed_from_ns = previous.timestamp_ns
             self.anchor = frame
             self._pip, self._dip, self._tip = xy[2:5]
         self._motion.clear()
-        return features(xyz or xy)
+        return sample
 
     def locate(self, frame: FrameSnapshot) -> tuple[float, float] | None:
         """Match the last visible finger across the frame, rejecting ambiguous peaks."""

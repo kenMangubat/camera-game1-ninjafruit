@@ -197,7 +197,7 @@ class GameApp:
                 config.MP_SINGLE_HANDS if single_hand else config.MP_NUM_HANDS
             )
 
-    def apply_profile(self, profile: FingerProfile) -> None:
+    def apply_profile(self, profile: FingerProfile | None) -> None:
         self.profile = profile
         self.track_manager.set_profile(profile)
         if self._tracker_thread is not None:

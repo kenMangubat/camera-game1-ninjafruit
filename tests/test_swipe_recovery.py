@@ -196,30 +196,53 @@ def test_out_and_back_swipe_between_draws_is_not_discarded(game):
     assert not game.frame_swipes
 
 
-def test_tracking_loss_freezes_fruit_then_protects_resume_without_free_points(game):
+def test_tracking_loss_does_not_pause_single_player_and_reacquires_immediately(game):
     game.change_state("play_sp")
     sp = game.active_state
     sp.calibration_gate.skip()
     sp.arena.spawner.until_wave = 99
     _put_sample(game, 1, 200)
-    game.step(1/60, 1/60)
+    game.step(1 / 60, 1 / 60)
     falling = Fruit((470, 756), (0, 590), kind="kiwi")
     sp.arena.targets = [falling]
     before = sp.arena.spawner.elapsed_s
     for i in range(2, 22):
         _put_sample(game, i, None)
-        game.step(1/60, i/60)
-    assert sp.arena.spawner.elapsed_s == before
-    assert falling.pos == (470, 756)
-    for i in range(22, 48):
-        _put_sample(game, i, 940)
-        game.step(1/60, i/60)
+        game.step(1 / 60, i / 60)
+    # Gameplay continues freely without pausing when no finger is detected.
+    assert sp.arena.spawner.elapsed_s > before
     assert not sp.arena.targets
-    assert sp.arena.lives == 3 and sp.arena.score == 0
-    sp.arena.targets = [Fruit((470, 790), (0, 90), kind="kiwi")]
-    _put_sample(game, 48, 940)
-    game.step(1/60, 48/60)
     assert sp.arena.lives == 2
+
+    # Putting the finger back anywhere on screen captures it immediately with zero phantom cut.
+    sp.arena.targets = [Fruit((600, 360), (0, 0), kind="melon", gravity=0)]
+    _put_sample(game, 22, 940)
+    game.step(1 / 60, 22 / 60)
+    track = game.track_manager.get_primary_track()
+    assert track is not None
+    assert track.observed
+    assert track.dwell_pos == (940, 360)
+    assert sp.arena.score == 0
+
+    # Moving across the fruit on the very next frame slices immediately.
+    _put_sample(game, 23, 520)
+    game.step(1 / 60, 23 / 60)
+    assert sp.arena.score == 10
+
+
+def test_single_hand_reacquires_immediately_when_unmatched_stale_track_exists():
+    manager = FingerTrackManager(single_hand_mode=True)
+    manager._recovery_s = 0.35
+    manager.update_detections([(100, 360)], 0.0)
+    manager.advance_all_slice_segments()
+    manager.update_detections([], 0.05)
+    # Re-enter far away after display grace (0.22s) but before recovery timeout (0.35s).
+    manager.update_detections([(1180, 360)], 0.25)
+    track = manager.get_primary_track()
+    assert track is not None
+    assert track.observed
+    assert track.prev_slice_pos == track.smooth_pos == (1180, 360)
+    assert track.speed_px_s == 0.0
 
 
 @pytest.mark.parametrize("end, time", [((80, 320), 0.099), ((300, 630), 0.099),

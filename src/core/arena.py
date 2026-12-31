@@ -60,7 +60,6 @@ class PlayerArena:
         self.bombs_defused: int = 0
 
         self.bomb_grace_s = 0.0
-        self.miss_grace_s = 0.0
         self.sub_state: str = "running"
         self.defeat_reason: str = ""
         self._dying_timer: float = 0.0
@@ -217,7 +216,7 @@ class PlayerArena:
             if target.sliced:
                 continue
             if target.fallen(bottom + 54):
-                if isinstance(target, Fruit) and self.lives > 0 and self.miss_grace_s <= 0:
+                if isinstance(target, Fruit) and self.lives > 0:
                     self.lives = max(0, self.lives - 1)
                     self.fruits_missed += 1
                     self.last_missed_count += 1
@@ -231,7 +230,6 @@ class PlayerArena:
                 continue
             remaining_targets.append(target)
         self.targets = remaining_targets
-        self.miss_grace_s = max(0.0, self.miss_grace_s - dt)
 
     def _slice_fruit(self, fruit: Fruit, angle: float) -> None:
         fruit.sliced = True

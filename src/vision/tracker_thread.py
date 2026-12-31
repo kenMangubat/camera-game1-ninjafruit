@@ -13,7 +13,7 @@ from mediapipe.tasks.python import vision as mp_vision
 
 from src import config
 from src.vision.camera_thread import LatestFrameSlot
-from src.vision.index_pose import Features
+from src.vision.index_pose import Features, plausible_tip
 from src.vision.personalization import FingerProfile
 from src.vision.swipe_recovery import SwipeRecovery
 
@@ -83,7 +83,7 @@ class HandTrackerThread(threading.Thread):
         self._calibrating = threading.Event()
         self._profile = profile
 
-    def set_profile(self, profile: FingerProfile) -> None:
+    def set_profile(self, profile: FingerProfile | None) -> None:
         with self._meta_lock:
             self._profile = profile
 
@@ -182,18 +182,18 @@ class HandTrackerThread(threading.Thread):
                 self._last_timestamp_ms = timestamp_ms
 
                 result = landmarker.detect_for_video(mp_image, timestamp_ms)
-                # A fast swipe can leave the previous hand crop. Give the detector
-                # one chance to reacquire on this frame if no newer frame is ready.
+                # A fast swipe or sudden re-entry can leave the previous hand crop.
+                # Give the palm detector one immediate retry on this same frame if no newer frame is ready.
                 if (active_hands == 1 and had_tip and not result.hand_landmarks
                         and self._frame_slot.get() is frame
-                        and time.perf_counter_ns() - frame.timestamp_ns < 16_000_000):
+                        and time.perf_counter_ns() - frame.timestamp_ns < 24_000_000):
                     self._last_timestamp_ms += 1
                     result = landmarker.detect_for_video(mp_image, self._last_timestamp_ms)
 
                 tips: list[tuple[float, float]] = []
                 if result.hand_landmarks:
                     for hand_lms in result.hand_landmarks:
-                        if len(hand_lms) > config.INDEX_FINGER_TIP_ID:
+                        if plausible_tip(hand_lms, frame.width, frame.height):
                             tip = hand_lms[config.INDEX_FINGER_TIP_ID]
                             tips.append((float(tip.x), float(tip.y)))
 

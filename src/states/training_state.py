@@ -1,28 +1,44 @@
 """Guided, resumable local webcam training with the production camera pipeline."""
 from __future__ import annotations
 
-import json
 import math
 import time
+from uuid import uuid4
 
 import pygame
 
 from src import config
 from src.states.base_state import BaseState
 from src.ui.theme import Colors, draw_glass_panel, draw_text_crisp
-from src.vision.personalization import STEPS, Recorder, fit, load_progress, save_progress
+from src.ui.training_dashboard import PAGE_SIZE, draw_dashboard
+from src.vision.personalization import STEPS, Recorder, checkpoint, save_progress
+from src.vision.training_store import TrainingStore
 
 
 class TrainingState(BaseState):
     def on_enter(self, **kwargs) -> None:
-        self.rows = load_progress(config.FINGER_PROGRESS_PATH)
+        self.session_id, self.rows, self.retries = checkpoint(config.FINGER_PROGRESS_PATH)
         self.paused = True
         self.report = None
+        self.page = None
+        self.confirm_restore = False
         self.error = ""
-        self.cursor = None
         self.last_action = time.monotonic()
+        try:
+            self.store = TrainingStore.load(config.FINGER_PROFILE_PATH)
+            if any(h["id"] == self.session_id for h in self.store.history):
+                self._new_session()
+        except (ValueError, OSError) as exc:
+            print(exc, flush=True)
+            self.error = "Cannot open training history. Check the profile file and reopen training."
+            self.store = None
         self._next()
-        print(f"Trainer ready. {len(self.rows)}/46 completed. Press SPACE to begin.", flush=True)
+
+    def _new_session(self) -> None:
+        self.rows = []
+        self.session_id = uuid4().hex
+        self.retries = 0
+        self._save()
 
     def _next(self) -> None:
         self.wait = 0.45
@@ -39,54 +55,83 @@ class TrainingState(BaseState):
         if event.type != pygame.KEYDOWN:
             return
         self.last_action = time.monotonic()
-        if event.key in (pygame.K_ESCAPE, pygame.K_q) or self.report:
+        key = event.key
+        if key == pygame.K_q:
             self._leave()
-        elif event.key == pygame.K_SPACE:
+        elif self.confirm_restore:
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                try:
+                    self.store.restore()
+                    self.app.apply_profile(self.store.profile)
+                    self.report = None
+                    self.error = "Previous settings restored. All saved sessions are still available."
+                except (ValueError, OSError) as exc:
+                    print(exc, flush=True)
+                    self.error = "Could not restore settings. Check the data folder."
+            self.confirm_restore = False
+        elif self.page is not None:
+            if key in (pygame.K_h, pygame.K_ESCAPE, pygame.K_RETURN):
+                self.page = None
+            elif key == pygame.K_LEFT:
+                self.page = max(0, self.page - 1)
+            elif key == pygame.K_RIGHT and (self.page + 1) * PAGE_SIZE < len(self.store.history):
+                self.page += 1
+        elif key == pygame.K_ESCAPE:
+            self._leave()
+        elif self.store is None:
+            return
+        elif self.paused and key == pygame.K_h:
+            self.page = 0
+        elif self.paused and key == pygame.K_b and self.store.active:
+            self.confirm_restore = True
+        elif self.report:
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                self.report = None
+        elif key == pygame.K_SPACE:
             self.paused = not self.paused
-            print("Paused" if self.paused else "Capturing", flush=True)
             self.error = ""
             self._next()
-        elif event.key in (pygame.K_r, pygame.K_n):
-            if event.key == pygame.K_n and not self.paused:
+        elif key in (pygame.K_r, pygame.K_n):
+            if key == pygame.K_n and not self.paused:
                 return
-            self.rows = [] if event.key == pygame.K_n else self.rows[:-1]
             self.error = ""
-            self._save()
+            if key == pygame.K_n:
+                self._new_session()
+            elif self.rows:
+                self.rows.pop()
+                self.retries += 1
+                self._save()
             self._next()
 
-    def _save(self) -> None:
+    def _save(self) -> bool:
         try:
-            save_progress(self.rows, config.FINGER_PROGRESS_PATH)
+            save_progress(self.rows, config.FINGER_PROGRESS_PATH, self.session_id, self.retries)
+            return True
         except OSError as exc:
             self.error = "Could not save progress. Check the data folder."
             self.paused = True
             print(exc, flush=True)
+            return False
 
     def _finish(self) -> None:
+        self.paused = True
+        # Persist an ID even for old, already-complete checkpoints.
+        if not self._save():
+            return
         try:
-            profile, report = fit(self.rows)
-            profile.save(config.FINGER_PROFILE_PATH, report)
+            self.report = self.store.complete(self.session_id, self.rows, self.retries)
         except (OSError, ValueError) as exc:
-            self.error = str(exc)
-            self.paused = True
+            self.error = str(exc) if isinstance(exc, ValueError) else "Save failed. Check the data folder and retry."
             print("Profile unchanged.", exc, flush=True)
             return
-        self.app.apply_profile(profile)
-        self.report = report
+        if self.report["accepted"]:
+            self.app.apply_profile(self.store.profile)
         self.last_action = time.monotonic()
-        print("PROFILE SAVED", json.dumps(report), flush=True)
-        # A future session starts fresh. Keep only the fitted profile and metrics.
-        try:
-            save_progress([], config.FINGER_PROGRESS_PATH)
-        except OSError as exc:
-            print("Could not clear completed checkpoint", exc, flush=True)
+        self._new_session()
+        self._next()
 
     def update(self, dt: float, now_s: float, has_new_det: bool) -> None:
         idle = time.monotonic() - self.last_action
-        if self.report:
-            if idle > 8:
-                self._leave()
-            return
         if idle > 240:
             print("Training idle. Saved progress is available next time.", flush=True)
             self._leave()
@@ -102,6 +147,12 @@ class TrainingState(BaseState):
             if self.wait:
                 continue
             trial = self.recorder.add(timestamp, pos, pose)
+            if self.recorder.rejection:
+                self.retries += 1
+                self._save()
+                self.last_action = time.monotonic()
+                self.wait = 1.35
+                break
             if trial:
                 self.rows.append(trial)
                 self.last_action = time.monotonic()
@@ -124,35 +175,24 @@ class TrainingState(BaseState):
             draw_glass_panel(screen, pygame.Rect(rect), fill=(8, 18, 36, 238),
                              border=(*cyan, 110), scaler=sc)
 
-        if self.report:
-            panel((245, 171, 790, 370))
-            label("Profile saved", 243, fonts.screen_header, cyan)
-            label(f"46 gestures   /   {self.report['frames']} camera readings", 316)
-            label(f"Pose check   {self.report['pose_leave_one_out_correct']} of 46", 366)
-            label("Your game will use this profile automatically.", 420, fonts.quiz_choice_1v1)
-            label("Press Enter to finish", 480, fonts.caption, gold)
-            return
-
         if self.paused:
-            panel((148, 112, 984, 486))
-            label("Finger training", 180, fonts.screen_header, white)
-            label(f"{len(self.rows)} / 46 saved    •    One hand    •    Keep your wrist visible", 241,
-                  fonts.quiz_choice_sp, cyan)
-            label("Hold your index on the ring. Then practise closing your fist.", 302)
-            label("Touch START with the white dot, then swipe to gold on GO.", 342)
-            label("Only measurements stay on this PC. No photos or video are saved.", 393,
-                  fonts.quiz_choice_1v1, Colors.TEXT_BRIGHT_SECONDARY)
-            label("SPACE   /   Resume" if self.rows else "SPACE   /   Start", 464, fonts.btn_primary, gold)
-            label("N   Start over         Esc   Leave with progress saved", 512, fonts.caption)
-            if self.error or self.app.tracker_error:
-                label(self.error or "Tracker error. Check hand_landmarker.task.", 557, fonts.caption, gold)
+            draw_dashboard(screen, sc, fonts, self.store, len(self.rows), self.retries,
+                           self.report, self.page, self.confirm_restore,
+                           self.error or ("Tracker unavailable. Check hand_landmarker.task." if self.app.tracker_error else ""))
             return
         if self.recorder is None:
             return
         p = self.recorder.prompt
         kind = {"hold": "Aim and hold", "fist": "Open hand, then fist", "swipe": "Swipe"}[p.kind]
-        if p.kind == "swipe":
+        if p.bend:
+            kind = "Trace the S-curve" if p.waves == 2 else "Trace the arc"
+        elif p.kind == "swipe":
             kind = ("Smooth", "Quick", "Fast")[(len(self.rows) - 16) // 10] + " swipe"
+        elif p.kind == "hold":
+            kind = ("Hold naturally", "Hold with palm facing forward", "Tilt your hand left",
+                    "Tilt your hand right", "Turn your palm slightly inward",
+                    "Turn your palm slightly outward", "Angle your index sideways",
+                    "Tilt your wrist slightly", "Try a different hand angle", "Hold naturally")[len(self.rows)]
         panel((260, 12, 760, 65))
         label(f"{len(self.rows)+1:02} / 46     {kind}", 39, fonts.quiz_choice_sp)
         pygame.draw.rect(screen, (48, 63, 84), sc.rect(pygame.Rect(300, 62, 680, 5)))
@@ -162,9 +202,26 @@ class TrainingState(BaseState):
 
         if p.end:
             a, b = pygame.Vector2(p.start), pygame.Vector2(p.end)
-            direction = (b-a).normalize()
-            head = b - 81 * direction
-            pygame.draw.line(screen, gold, sc.pt(a + 75 * direction), sc.pt(head), sc.px(3))
+            if p.bend:
+                path = [pygame.Vector2(p.point(i/100)) for i in range(101)]
+                guide = [v for v in path if v.distance_to(a) >= 70 and v.distance_to(b) >= 80]
+                points = [sc.pt(v) for v in guide]
+                pygame.draw.lines(screen, (12, 24, 40), False, points, sc.px(10))
+                pygame.draw.lines(screen, gold, False, points, sc.px(5))
+                traced = [sc.pt(v) for v in guide if (v.x-a.x)/(b.x-a.x) <= self.recorder.progress]
+                if len(traced) > 1:
+                    pygame.draw.lines(screen, cyan, False, traced, sc.px(5))
+                for i, gate in enumerate(p.gates()):
+                    passed = self.recorder.gates_passed > i
+                    pygame.draw.circle(screen, (10, 20, 40), sc.pt(gate), sc.px(30))
+                    pygame.draw.circle(screen, cyan if passed else gold, sc.pt(gate), sc.px(30), sc.px(4))
+                    label(str(i+1), gate[1], fonts.quiz_choice_sp, cyan if passed else gold, gate[0])
+                head = guide[-1]
+                direction = (head-guide[-2]).normalize()
+            else:
+                direction = (b-a).normalize()
+                head = b - 81 * direction
+                pygame.draw.line(screen, gold, sc.pt(a + 75 * direction), sc.pt(head), sc.px(3))
             for angle in (-30, 30):
                 pygame.draw.line(screen, gold, sc.pt(head), sc.pt(head-direction.rotate(angle)*18), sc.px(4))
             pygame.draw.circle(screen, gold, sc.pt(p.end), sc.px(75), sc.px(7 if self.recorder.armed else 3))
@@ -185,7 +242,7 @@ class TrainingState(BaseState):
         panel((185, 602, 910, 103))
         cue = self.recorder.message
         if self.wait:
-            cue = "Get ready" if not self.rows else "Saved! Get ready"
+            cue = self.recorder.rejection or ("Get ready" if not self.rows else "Saved! Get ready")
         if self.app.tracker_error or self.app.camera_status.value == "disconnected":
             cue = "Camera unavailable. Close other webcam apps."
         label(cue, 636, fonts.quiz_prompt_sp, gold if self.recorder.armed else cyan)

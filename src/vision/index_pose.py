@@ -19,16 +19,42 @@ EXAMPLES = (
 )
 
 
+def plausible_tip(landmarks, width: int, height: int) -> bool:
+    """Reject isolated fingertip jumps without assuming a palm orientation."""
+    if len(landmarks) != 21:
+        return False
+    wrist, base, pip, dip, tip, middle, pinky = [
+        (landmarks[i].x * width, landmarks[i].y * height) for i in JOINTS
+    ]
+    if not all(isfinite(v) for p in (wrist, base, pip, dip, tip, middle, pinky) for v in p):
+        return False
+    scale = max(dist(wrist, middle), dist(base, pinky), dist(wrist, base),
+                dist(wrist, pinky), dist(base, pip))
+    # A segment can appear very short when pointing at the camera.
+    return scale > 0 and dist(dip, tip) <= 0.95 * scale and dist(pip, dip) <= scale
+
+
 def features(points: Sequence[Point]) -> Features | None:
     """Scale- and rotation-invariant straightness, wrist extension and palm reach."""
     wrist, base, pip, dip, tip, middle, pinky = points
     palm = max(dist(wrist, middle), dist(base, pinky))
     bones = dist(base, pip), dist(pip, dip), dist(dip, tip)
     wrist_pip = dist(wrist, pip)
-    if min(palm, wrist_pip, *bones) < 1e-8:
+    if min(palm, *bones) < 1e-8 or max(bones) > 1.25 * palm:
         return None
     reach = dist(base, tip)
-    values = reach / sum(bones), dist(wrist, tip) / wrist_pip, reach / palm
+    extension = dist(wrist, tip) / max(wrist_pip, 1e-8)
+    # A straight finger pointing sideways or back towards the wrist can have
+    # very little wrist-to-tip extension. Unbend the knuckle only when BOTH
+    # index joints are straight. Folded fingers keep their measured reach.
+    if (reach > 0.42 * palm and _straight(base, pip, dip, 155)
+            and _straight(pip, dip, tip, 145)):
+        aligned = (palm + reach) / (palm + bones[0])
+        if extension < 1.1 or extension > 1.8:
+            extension = aligned
+    elif wrist_pip < 1e-8:
+        return None
+    values = reach / sum(bones), extension, reach / palm
     return values if all(isfinite(x) for x in values) else None
 
 
@@ -68,23 +94,27 @@ class IndexPoseModel:
 
     def extended(self, image: Sequence[Point], world: Sequence[Point],
                  *, calibrating: bool = False) -> bool:
+        return self.measure(image, world, calibrating=calibrating)[1]
+
+    def measure(self, image: Sequence[Point], world: Sequence[Point],
+                *, calibrating: bool = False) -> tuple[Features | None, bool]:
         """Prefer 3D joints and recover from noisy depth using pixel-space reach."""
         wrist, base, pip, _, tip, middle, pinky = image
         palm = max(dist(wrist, middle), dist(base, pinky))
         area = abs((base[0] - wrist[0]) * (pinky[1] - wrist[1])
                    - (base[1] - wrist[1]) * (pinky[0] - wrist[0]))
-        projected = (area >= 0.25 * palm**2 and dist(base, tip) >= 0.55 * palm
+        depth = features(world) if world else None
+        flat = features(image)
+        edge_on = depth is None and flat is not None and _teacher(image, flat)
+        projected = ((area >= 0.25 * palm**2 or edge_on) and dist(base, tip) >= 0.55 * palm
                      and dist(pip, tip) >= 0.28 * palm)
-        for points in (world, image if projected else ()):
-            if not points:
-                continue
-            sample = features(points)
+        for points, sample in ((world, depth), (image, flat if projected else None)):
             if sample is None:
                 continue
             if calibrating and _teacher(points, sample):
                 self._fit(True, sample)
                 self.calibration_samples += 1
-                return True
+                return sample, True
             if dist(sample, self.centers[True]) < dist(sample, self.centers[False]):
-                return True
-        return False
+                return sample, True
+        return depth or flat, False

@@ -60,15 +60,45 @@ Try sweeping across three fruits near the top of their arcs to hear the combo ch
 
 From the main menu press **T**, or launch the trainer directly with `.venv\Scripts\python.exe main.py --train`. Keep one hand and its wrist visible at your normal playing distance. Press **Space** to begin.
 
-1. **10 holds** — Point inside each cyan ring and stay there until it fills.
+1. **10 holds** — Point inside each cyan ring until it fills. Follow the prompts to try different comfortable wrist and palm angles. Keep your index straight.
 2. **6 fists** — Open your hand, then close it when prompted. Repeat with slightly different hand angles.
-3. **30 swipes** — Place the white dot inside START. On GO, swipe to the gold target and finish inside it. The three rounds progress from smooth to quick to fast.
+3. **24 straight swipes and 6 curves** — Place the white dot inside START and follow the gold guide to END. Prompts 21–26 cover four arcs and two S-curves in both directions. Trace each curve smoothly in about one or two seconds. Pass through ring 1 and then ring 2. A straight shortcut or skipped ring triggers a retry. The last two rounds are quick and fast straight swipes.
 
-Only fresh camera detections count. **Space** pauses or resumes. **R** repeats the previous accepted gesture. **Esc** exits with progress saved. Press **N** while paused to discard the unfinished run and start over.
+Only fresh camera detections count. If tracking jumps, loses too many readings, or the gesture is too shaky, the same prompt returns with a retry cue. Keep your index straight throughout each swipe.
 
-After 46 gestures the trainer fits your index pose classifier, hold smoothing, swipe recovery window and cursor prediction. It checks prediction on held-out swipes and retains the default prediction setting if the fit performs worse. The pose score measures how well gesture summaries separate pointing from fists. It does not measure how many fruits the camera will catch.
+| Key | Action |
+| --- | --- |
+| **Space** | Start, pause or resume a session |
+| **R** | Repeat the previous accepted gesture |
+| **N** while paused | Restart only the unfinished session |
+| **H** on the dashboard | Review the previous and proposed scores for each session. Use **Left/Right** for more pages and **H** or **Esc** to return. |
+| **B** on the dashboard | Preview the previous profile version. **Enter** restores it immediately and **Esc** cancels. Sessions remain available for training. |
+| **Enter** after a session | Return to the dashboard |
+| **Esc** from training or the dashboard | Leave with progress saved |
 
-The game keeps per-gesture measurements in `data/finger_training.json` until training succeeds. It saves the fitted profile and aggregate results in `data/finger_profile.json` and loads them automatically on startup. Both files are excluded from Git. No photos, video or full finger paths are stored. To restore defaults, close the game and rename the profile file.
+#### How continuous training works
+
+Each complete session adds 46 valid gesture summaries. The trainer fits on 36 and permanently reserves 10 for evaluation (two holds, two fists, one arc, one S-curve and four straight swipes). The reserved positions rotate by session. Earlier sessions keep their original straight-swipe labels and evaluation split. All sessions contribute to future fits, even when a proposed profile is declined. Holds and swipes have equal influence on the pointing center. The trainer also adjusts hold smoothing, swipe recovery, detection timing and prediction.
+
+The dashboard compares the previous settings with the candidate on the same reserved gestures.
+
+- **Balanced pose accuracy** averages the correct classification rates for holds, fists and swipes. **Pointing during swipes** measures how often the pose classifier recognizes a pointing finger during a completed swipe.
+- **Straight motion error** and **turn prediction error** compare prediction error with the error from predicting zero movement. Lower is better. Two-frame straight swipes count for pose checks but cannot measure prediction. A dash means the measurement was unavailable.
+- **Hold jitter** estimates cursor movement in pixels per frame by replaying the smoothing filter on steady holds. Lower is better. The replay uses the starting speed threshold and smoothing settings rounded to 0.01.
+
+The game checks the latest session separately as well as all reserved gestures together. It keeps the active settings on a tie, a regression, low pose accuracy, or insufficient evidence for a prediction change. An update needs a gain in balanced pose accuracy, a straight or turn error reduction of at least 0.01 percentage points, or at least 0.05 pixels less jitter per frame. If only the turn setting passes, the game can apply it independently to your existing profile. These checks estimate tracking quality. Fruit hits and timing changes during live play are not directly measured.
+
+#### Hand geometry and turns during play
+
+The tracker uses palm size and index joint alignment to recognize a straight finger at different wrist angles. It checks 3D landmarks first and can use the camera projection when depth is unreliable. Implausible jumps of the fingertip relative to the hand count as missing readings. Keep the hand visible, since a hidden finger or motion blur can still interrupt detection.
+
+When measured motion changes direction, the game uses the validated turn setting to predict how far to move the displayed blade between camera readings. Profiles without a turn setting continue using their existing prediction. The displayed prediction cannot operate buttons or create extra cuts.
+
+#### Local training files
+
+`data/finger_training.json` holds the unfinished session. `data/finger_profile.json` stores the active version, previous settings and evaluation history. `data/finger_profile_sessions/` holds one file per complete session. The trainer reads these summaries when fitting a new profile. No photos, video or full finger paths are stored. Git ignores all three locations. Back them up together with the game closed.
+
+Profiles from the earlier trainer remain active and become the first rollback version. Their original samples were discarded by the earlier trainer, so the dashboard counts only sessions completed with continuous training. This is one shared local profile. Training happens only in the guided trainer.
 
 ### Calibrating fast swipes
 

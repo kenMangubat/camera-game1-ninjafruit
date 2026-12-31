@@ -4,10 +4,29 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import math
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 from src import config
-from src.vision.personalization import FingerProfile
+
+if TYPE_CHECKING:
+    from src.vision.personalization import FingerProfile
+
+
+def smoothing_alpha(speed: float, hold_alpha: float, low: float) -> float:
+    """Blend from the stationary filter to full-speed motion."""
+    blend = (speed - low) / max(60.0, config.SMOOTH_SPEED_HIGH - low)
+    return hold_alpha + (config.SMOOTH_ALPHA_MAX - hold_alpha) * max(0.0, min(1.0, blend))
+
+
+def turning(vx: float, vy: float, dx: float, dy: float, dt: float) -> bool:
+    """Compare prior filtered velocity with the latest measured velocity."""
+    old, new = math.hypot(vx, vy), math.hypot(dx, dy)
+    # The same arc changes direction less per frame on a faster camera.
+    # Reject stationary jitter and reversals beyond about 100 degrees.
+    if min(old, new) < 150:
+        return False
+    angle = max(0.015, min(0.16, 1.1 * dt))
+    return -0.17 * old * new < vx*dx + vy*dy < math.cos(angle) * old * new
 
 
 @dataclass
@@ -35,6 +54,7 @@ class FingerTrack:
     last_seen_s: float = 0.0
     is_new: bool = True
     observed: bool = True
+    turning: bool = False
     duel_side: int | None = None
     recovery_pos: tuple[float, float] | None = None
     last_sample_s: float = 0.0
@@ -55,6 +75,7 @@ class FingerTrack:
             self._last_tail_emit_pos = self.display_pos
 
     def reset_slice_segment(self) -> None:
+        self.turning = False
         self.prev_slice_pos = self.smooth_pos
         self.velocity = (0.0, 0.0)
         self.speed_px_s = 0.0
@@ -237,6 +258,7 @@ class FingerTrackManager:
     def set_profile(self, profile: FingerProfile | None) -> None:
         self._hold_alpha = profile.hold_alpha if profile else config.SMOOTH_ALPHA_MIN
         self._lead = profile.lead if profile else 0.58
+        self._curve_lead = profile.curve_lead if profile and profile.curve_lead is not None else self._lead
         self._recovery_s = profile.recovery_s if profile else config.SWIPE_RECOVERY_S
         self.freshness_s = profile.freshness_s if profile else 0.05
 
@@ -342,11 +364,7 @@ class FingerTrackManager:
             elapsed = max(1 / 120, sample_s - track.last_sample_s)
             speed = delta / elapsed
 
-            denom = max(60.0, config.SMOOTH_SPEED_HIGH - self._smooth_speed_low)
-            t_blend = (speed - self._smooth_speed_low) / denom
-            alpha = self._hold_alpha + (
-                config.SMOOTH_ALPHA_MAX - self._hold_alpha
-            ) * max(0.0, min(1.0, t_blend))
+            alpha = smoothing_alpha(speed, self._hold_alpha, self._smooth_speed_low)
 
             track.raw_pos = (rx, ry)
             continuous = track.observed and track.last_seen_s == previous_det_s
@@ -357,6 +375,7 @@ class FingerTrackManager:
                 new_sy = sy + alpha * (ry - sy)
                 vx = (new_sx - sx) / elapsed
                 vy = (new_sy - sy) / elapsed
+                track.turning = turning(*track.velocity, vx, vy, elapsed)
                 track.velocity = (
                     0.30 * track.velocity[0] + 0.70 * vx,
                     0.30 * track.velocity[1] + 0.70 * vy,
@@ -384,12 +403,17 @@ class FingerTrackManager:
             track.is_new = False
             track.trail.append((*track.smooth_pos, now_s))
 
-        # Unmatched detections spawn fresh tracks (suppressed in single-hand mode if 1 already exists)
+        # Unmatched detections spawn fresh tracks. In single-hand mode, never allow
+        # a second simultaneous hand, but DO immediately replace a stale unobserved track
+        # when the player puts their finger back into view anywhere on screen.
         for idx, (rx, ry) in enumerate(screen_points):
             if idx in matched_dets:
                 continue
             if self._single_hand_mode and self._tracks:
-                continue
+                if matched_tracks:
+                    continue
+                self._tracks.clear()
+                self._primary_id = None
             tid = self._next_id
             self._next_id += 1
             track = FingerTrack(
@@ -459,8 +483,9 @@ class FingerTrackManager:
                         track.predict_gap(since_det, dt)
                 elif 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
                     lead_dt = min(dt, 0.020)
-                    dx = track.velocity[0] * lead_dt * self._lead
-                    dy = track.velocity[1] * lead_dt * self._lead
+                    lead = self._curve_lead if track.turning else self._lead
+                    dx = track.velocity[0] * lead_dt * lead
+                    dy = track.velocity[1] * lead_dt * lead
                     step_mag = math.hypot(dx, dy)
                     if step_mag > 42.0:
                         s = 42.0 / step_mag

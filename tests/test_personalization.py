@@ -26,7 +26,7 @@ def gestures(step):
             yield i / 30, step.start, OPEN
         for i in range(1, 13):
             t = i / 12
-            yield (8+i)/30, tuple(a + (b-a)*t for a,b in zip(step.start, step.end)), OPEN
+            yield (8+i)/30, step.point(t), OPEN
     else:
         for i in range(24):
             yield i/30, (step.start[0] + (-1)**i * 4, step.start[1]), OPEN
@@ -48,7 +48,7 @@ def test_personal_training_full_session(monkeypatch, tmp_path):
         for idx, step in enumerate(STEPS):
             trainer.wait = 0
             assert len(trainer.rows) == idx
-            if idx in (0, 10, 16, 45):
+            if idx in (0, 10, 16, 20, 24, 45):
                 trainer.render(app.screen, app._effects_surf, 0)
             app.training_samples = list(gestures(step))
             trainer.update(1/30, 1, True)
@@ -59,12 +59,14 @@ def test_personal_training_full_session(monkeypatch, tmp_path):
                 trainer.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
         assert trainer.report["pose_leave_one_out_correct"] == 46
         assert trainer.report["swipes_with_motion_pairs"] == 30
+        assert trainer.report["after"]["curve_count"] == 2
         trainer.render(app.screen, app._effects_surf, 0)
         profile = FingerProfile.load(config.FINGER_PROFILE_PATH)
         assert profile.hold_alpha < config.SMOOTH_ALPHA_MIN
         assert profile.lead > 0.58
         assert tuple(IndexPoseModel(profile).centers[True]) == OPEN
         assert app.track_manager._lead == profile.lead
+        assert app.track_manager._curve_lead == profile.curve_lead
         assert not load_progress(config.FINGER_PROGRESS_PATH)
     finally:
         app.shutdown()
