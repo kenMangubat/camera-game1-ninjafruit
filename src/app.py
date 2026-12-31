@@ -9,7 +9,7 @@ import pygame
 
 from src import config
 from src.audio import AudioManager
-from src.states import BaseState, GameOverState, MenuState, Play1v1State, PlaySPState
+from src.states import BaseState, GameOverState, MatchResultState, MenuState, Play1v1State, PlaySPState
 from src.states.training_state import TrainingState
 from src.vision.personalization import FingerProfile
 from src.ui.art_baker import bake_sprites
@@ -116,6 +116,7 @@ class GameApp:
             "menu": MenuState(self),
             "play_sp": PlaySPState(self),
             "play_1v1": Play1v1State(self),
+            "match_result": MatchResultState(self),
             "game_over": GameOverState(self),
         }
 
@@ -212,7 +213,7 @@ class GameApp:
             raise KeyError(f"Unknown game state: {state_name!r}")
         if self.active_state is not None:
             self.active_state.on_exit()
-        self.set_hand_mode(single_hand=(state_name != "play_1v1"))
+        self.set_hand_mode(single_hand=state_name not in ("play_1v1", "match_result"))
         self.track_manager.reset_all_slice_segments()
         self.active_state_name = state_name
         self.active_state = self.states[state_name]
@@ -312,7 +313,9 @@ class GameApp:
                 sample_s=det_snap.timestamp_ns * 1e-9,
                 recovery_point=det_mapper.map_normalized(*hint) if hint is not None else None,
             )
-            if self.active_state_name == "play_sp":
+            if self.active_state_name == "play_1v1":
+                self.active_state.capture_swipes()
+            elif self.active_state_name == "play_sp":
                 track = self.track_manager.get_primary_track()
                 if track is not None and track.observed:
                     start, end, speed = track.prev_slice_pos, track.smooth_pos, track.speed_px_s
@@ -334,6 +337,8 @@ class GameApp:
 
     def _draw_debug_overlay(self) -> None:
         logical_rect = pygame.Rect(config.SCREEN_WIDTH - 410, 22, 382, 58)
+        if self.active_state_name in ("play_1v1", "match_result"):
+            logical_rect.midbottom = (config.SPLIT_X, config.SCREEN_HEIGHT - 14)
         p_rect = draw_glass_panel(
             self.screen,
             logical_rect,

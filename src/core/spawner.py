@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import random
+from dataclasses import dataclass, replace
 
 import pygame
 
@@ -19,10 +20,12 @@ class WaveSpawner:
         rng: random.Random | None = None,
         *,
         enable_bombs: bool = False,
+        duel: bool = False,
     ) -> None:
         self.viewport = viewport
         self.rng = rng or random.Random()
         self.enable_bombs = enable_bombs
+        self.duel = duel
         self.elapsed_s: float = 0.0
         self.until_wave: float = 0.0
         self._pending: list[tuple[float, Fruit | Bomb]] = []
@@ -41,6 +44,8 @@ class WaveSpawner:
 
     def _tier_params(self) -> tuple[tuple[int, ...], tuple[float, float], float, float, int]:
         """Return (fruit_count_choices, interval_range_s, gravity_scale, bomb_prob, max_active)."""
+        if self.duel:
+            return ((2, 3, 4), (0.95, 1.35), 1.02, 0.28, 10)
         t = self.tier
         if t == 1:
             return ((1, 1, 1, 2), (2.15, 2.65), 0.90, 0.12, 3)
@@ -100,8 +105,9 @@ class WaveSpawner:
         if self.enable_bombs and rng.random() < bomb_prob:
             kinds.insert(rng.randint(0, len(kinds)), "bomb")
 
-        left = self.viewport.left + 70
-        right = self.viewport.right - 70
+        margin = self.viewport.width * 0.15 if self.duel else 70
+        left = self.viewport.left + margin
+        right = self.viewport.right - margin
         span = max(1.0, float(right - left))
         y = float(self.viewport.bottom + 50)
         gravity = config.BASE_GRAVITY * grav_scale
@@ -157,3 +163,44 @@ class WaveSpawner:
                     )
                 )
         return wave
+
+
+@dataclass(frozen=True)
+class MatchWaveSeed:
+    """One lane-local launch schedule. Neither player's actions consume its RNG."""
+
+    events: tuple[tuple[float, Fruit | Bomb], ...]
+
+    @classmethod
+    def generate(cls, seed: int) -> MatchWaveSeed:
+        rng = random.Random(seed)
+        source = WaveSpawner(pygame.Rect(0, 0, config.SPLIT_X, config.SCREEN_HEIGHT),
+                             rng, enable_bombs=True, duel=True)
+        events = []
+        now = 0.0
+        while now < config.MATCH_1V1_DURATION_S:
+            for i, body in enumerate(source.launch_wave()):
+                events.append((now + i * 0.14, body))
+            now += 1.35 - 0.40 * now / config.MATCH_1V1_DURATION_S
+        return cls(tuple(events))
+
+
+class MatchSpawner(WaveSpawner):
+    """Advance through the shared schedule only while this lane is active."""
+
+    def __init__(self, viewport: pygame.Rect, schedule: MatchWaveSeed):
+        super().__init__(viewport, enable_bombs=True, duel=True)
+        self.schedule = schedule
+        self.index = 0
+
+    def update(self, dt: float, active_target_count: int = 0) -> list[Fruit | Bomb]:
+        self.elapsed_s += dt
+        released = []
+        while self.index < len(self.schedule.events):
+            when, body = self.schedule.events[self.index]
+            if when > self.elapsed_s:
+                break
+            x, y = body.pos
+            released.append(replace(body, pos=(self.viewport.left + x, self.viewport.top + y)))
+            self.index += 1
+        return released

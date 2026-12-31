@@ -175,3 +175,56 @@ def draw_sp_hud(
             alive=(idx < arena.lives),
             stroke_px=stroke,
         )
+
+
+DUEL_COLORS = (Colors.BLADE_P1_GLOW, Colors.BLADE_P2_GLOW)
+DUEL_CORES = (Colors.BLADE_P1_CORE, Colors.BLADE_P2_CORE)
+
+
+def draw_crown(screen: pygame.Surface, sc: UIScaler, x: int, y: float) -> None:
+    """Small gold vector crown independent of the installed emoji fonts."""
+    points = [(-17, -9), (-8, -1), (0, -14), (8, -1), (17, -9), (13, 8), (-13, 8)]
+    pygame.draw.polygon(screen, Colors.ACCENT_GOLD, [sc.pt((x+a, y+b)) for a, b in points])
+    pygame.draw.line(screen, (255, 239, 153), sc.pt((x-12, y+5)), sc.pt((x+12, y+5)), sc.px(2))
+    pygame.draw.circle(screen, (132, 73, 12), sc.pt((x, y)), sc.px(3))
+
+
+def draw_duel_hud(screen: pygame.Surface, fonts: FontBook, arenas: tuple[PlayerArena, PlayerArena],
+                  remaining: float, now_s: float, sc: UIScaler) -> None:
+    """Shared timer and divider, lane scores, lives and live leader."""
+    width = sc.px(16)
+    divider = pygame.Surface((2*width, sc.view_height), pygame.SRCALPHA)
+    for offset in range(width):
+        alpha = round(120 * (1 - offset / width) ** 2)
+        for x, color in ((width-1-offset, DUEL_COLORS[0]), (width+offset, DUEL_COLORS[1])):
+            pygame.draw.line(divider, (*color, alpha), (x, 0), (x, sc.view_height))
+    screen.blit(divider, (sc.x(config.SPLIT_X) - width, sc.y(0)))
+    pygame.draw.line(screen, (226, 232, 240), sc.pt((640, 0)), sc.pt((640, 720)), sc.px(4))
+    for side, arena in enumerate(arenas):
+        color = DUEL_COLORS[side]
+        x = 20 if not side else 946
+        draw_glass_panel(screen, pygame.Rect(x, 16, 314, 74), fill=(9, 17, 33, 212),
+                         border=(*color, 175), border_radius=20, scaler=sc)
+        draw_text_crisp(screen, fonts.btn_compact, f"PLAYER {side+1}", color,
+                        sc.pt((x+68, 38)), "center")
+        for i in range(3):
+            draw_heart_emblem(screen, sc.x(x+40+28*i), sc.y(66), sc.px(10),
+                              alive=i < arena.lives, stroke_px=sc.px(1))
+        draw_text_crisp(screen, fonts.hud_score, f"{arena.score:04}", Colors.TEXT_PRIMARY,
+                        sc.pt((x+194, 51)), "center")
+        if arena.score > arenas[1-side].score:
+            draw_crown(screen, sc, x+282, 53 + 3*math.sin(now_s*5))
+    clock_color = Colors.TEXT_PRIMARY
+    if remaining <= 10:
+        clock_color = Colors.ACCENT_DANGER
+    elif remaining <= 15:
+        clock_color = Colors.ACCENT_GOLD
+    draw_glass_panel(screen, pygame.Rect(545, 16, 190, 74), fill=(7, 13, 26, 250),
+                     border=(*clock_color, 160), border_radius=28, scaler=sc)
+    draw_text_crisp(screen, fonts.eyebrow, "TIME", clock_color, sc.pt((640, 34)), "center")
+    minutes, seconds = divmod(max(0, math.ceil(remaining - 1e-8)), 60)
+    clock_font = fonts.hud_clock
+    if remaining <= 10:
+        clock_font = fonts.get("mono", 34 + round(3 * math.sin(math.pi * remaining)**2))
+    draw_text_crisp(screen, clock_font, f"{minutes:02}:{seconds:02}", clock_color,
+                    sc.pt((640, 63)), "center")

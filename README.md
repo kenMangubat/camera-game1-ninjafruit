@@ -12,7 +12,16 @@ Orchard Blade is a webcam-controlled fruit-slicing game. Raise your index finger
 
 Each new run starts at zero. Each subject has 12 questions and its own shuffle order. Edit [data/questions.json](data/questions.json) to change questions or [src/config.py](src/config.py) to adjust the score thresholds. Restart the game to load changes.
 
-Split-screen matches are planned for Phase 9.
+## 1V1 split-screen duel
+
+Choose **1V1**. Stand side by side facing one webcam. Each player should raise one index finger in their half of the mirrored view. Player 1 is on the left in cyan, Player 2 on the right in orchid. Once both hands are ready, the game counts down from three.
+
+- The match lasts **60 seconds**. Both players start with three lives and receive the same sequence of fruit and bombs. Stay on your own side of the divider.
+- Slicing a bomb pauses only your half. Your score determines your question topic. The other player and the clock keep going.
+- Losing three lives or failing a question locks your score. The other player can continue. If both players are knocked out, the match ends early.
+- Highest score wins, including locked scores. Equal scores tie. An unanswered question carries no penalty when the clock expires.
+
+Either player can hold **REMATCH** or **MAIN MENU** for one second. Press **Esc** to leave a match. The tracking pause described below applies to single-player only.
 
 ## Run on Windows
 

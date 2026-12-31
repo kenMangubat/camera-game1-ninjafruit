@@ -20,7 +20,7 @@ from src.core.entities import (
     juice_burst,
     make_halves,
 )
-from src.core.spawner import WaveSpawner
+from src.core.spawner import MatchSpawner, MatchWaveSeed, WaveSpawner
 from src.ui.art_baker import bake_sprites, split_fruit_surface
 from src.ui.theme import (
     Colors,
@@ -43,11 +43,13 @@ class PlayerArena:
         rng: random.Random | None = None,
         max_lives: int = config.SP_START_LIVES,
         enable_bombs: bool = False,
+        schedule: MatchWaveSeed | None = None,
     ) -> None:
         self.viewport = pygame.Rect(viewport)
         self.rng = rng or random.Random()
         self.sprites = sprites if sprites is not None else bake_sprites()
-        self.spawner = WaveSpawner(self.viewport, self.rng, enable_bombs=enable_bombs)
+        self.spawner = (MatchSpawner(self.viewport, schedule) if schedule is not None
+                        else WaveSpawner(self.viewport, self.rng, enable_bombs=enable_bombs))
 
         self.max_lives: int = max(1, int(max_lives))
         self.lives: int = self.max_lives

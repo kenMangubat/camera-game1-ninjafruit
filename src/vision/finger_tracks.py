@@ -35,6 +35,7 @@ class FingerTrack:
     last_seen_s: float = 0.0
     is_new: bool = True
     observed: bool = True
+    duel_side: int | None = None
     recovery_pos: tuple[float, float] | None = None
     last_sample_s: float = 0.0
     trail: deque[tuple[float, float, float]] = field(
@@ -307,7 +308,7 @@ class FingerTrackManager:
         dist_scale = max(1.0, dt_det / 0.035)
         max_dist = self._max_match_dist * dist_scale
 
-        pairs: list[tuple[float, int, int]] = []
+        pairs: list[tuple[bool, float, int, int]] = []
         for tid, track in self._tracks.items():
             tx, ty = track.smooth_pos
             solo_swipe = (
@@ -318,13 +319,17 @@ class FingerTrackManager:
             for idx, (px, py) in enumerate(screen_points):
                 dist = math.hypot(px - tx, py - ty)
                 if dist <= max_dist or solo_swipe:
-                    pairs.append((dist, tid, idx))
-        pairs.sort(key=lambda item: item[0])
+                    # Parallel fast swipes can put P1's new tip closer to P2's
+                    # previous position. Prefer a match inside the assigned lane.
+                    crossed = (not self._single_hand_mode and track.duel_side is not None
+                               and track.duel_side != int(px >= config.SPLIT_X))
+                    pairs.append((crossed, dist, tid, idx))
+        pairs.sort()
 
         matched_tracks: set[int] = set()
         matched_dets: set[int] = set()
 
-        for _, tid, idx in pairs:
+        for _, _, tid, idx in pairs:
             if tid in matched_tracks or idx in matched_dets:
                 continue
             matched_tracks.add(tid)
@@ -448,9 +453,10 @@ class FingerTrackManager:
             if dt > 0.0:
                 since_det = now_s - track.last_seen_s
                 # Smooth 60Hz velocity dead-reckoning between 30Hz camera frames (capped to 1 cam interval)
-                if self._single_hand_mode and (not track.observed or since_det > self.freshness_s):
+                if not track.observed or since_det > self.freshness_s:
                     track.observed = False
-                    track.predict_gap(since_det, dt)
+                    if self._single_hand_mode:
+                        track.predict_gap(since_det, dt)
                 elif 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
                     lead_dt = min(dt, 0.020)
                     dx = track.velocity[0] * lead_dt * self._lead
@@ -482,16 +488,22 @@ class FingerTrackManager:
         return chosen
 
     def get_1v1_tracks(
-        self, split_x: float = config.SPLIT_X
+        self, split_x: float = config.SPLIT_X, *, lock_sides: bool = True
     ) -> tuple[FingerTrack | None, FingerTrack | None]:
         """Return (p1_track, p2_track), locking at most one track per side of split_x."""
-        left_candidates = [t for t in self._tracks.values() if t.smooth_pos[0] < split_x]
-        right_candidates = [t for t in self._tracks.values() if t.smooth_pos[0] >= split_x]
+        # A continuous track cannot acquire the opponent's blade by crossing the divider.
+        for track in self._tracks.values():
+            if track.duel_side is None or not lock_sides:
+                track.duel_side = int(track.raw_pos[0] >= split_x)
+        left_candidates = [t for t in self._tracks.values()
+                           if t.duel_side == 0 and t.raw_pos[0] < split_x]
+        right_candidates = [t for t in self._tracks.values()
+                            if t.duel_side == 1 and t.raw_pos[0] >= split_x]
 
         p1: FingerTrack | None = None
         if self._p1_id is not None:
             cand = self._tracks.get(self._p1_id)
-            if cand is not None and cand.smooth_pos[0] < split_x:
+            if cand is not None and cand in left_candidates:
                 p1 = cand
             else:
                 self._p1_id = None
@@ -502,7 +514,7 @@ class FingerTrackManager:
         p2: FingerTrack | None = None
         if self._p2_id is not None:
             cand = self._tracks.get(self._p2_id)
-            if cand is not None and cand.smooth_pos[0] >= split_x:
+            if cand is not None and cand in right_candidates:
                 p2 = cand
             else:
                 self._p2_id = None
@@ -511,6 +523,12 @@ class FingerTrackManager:
             self._p2_id = p2.track_id
 
         return (p1, p2)
+
+    def begin_duel(self) -> None:
+        """Acquire both players afresh after menu selection or rematch."""
+        self._tracks.clear()
+        self._primary_id = self._p1_id = self._p2_id = None
+        self._last_det_s = None
 
     def step_all_tails(self, dt: float) -> None:
         """Advance circle-tail particle ages on frames where update_detections already ran."""

@@ -42,7 +42,7 @@ class MenuState(BaseState):
             HoverButton(
                 pygame.Rect(410, 376, 460, 88),
                 label="1V1",
-                subtitle="Split-Screen Duel",
+                subtitle="Two players  •  60 seconds",
                 accent_color=Colors.ACCENT_1V1,
                 icon="duel",
                 action_id="1v1",
