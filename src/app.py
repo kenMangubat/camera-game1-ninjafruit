@@ -303,14 +303,16 @@ class GameApp:
                 det_mapper.map_normalized(u, v) for (u, v) in det_snap.fingertips_norm
             ]
             hint = getattr(det_snap, "recovery_norm", None)
+            palm = getattr(det_snap, "palm_size", None)
             if self.active_state_name == "training":
                 self.training_samples.append((det_snap.timestamp_ns * 1e-9,
                                               screen_pts[0] if screen_pts else None,
-                                              det_snap.pose_features))
+                                              det_snap.pose_features, palm))
             sample_time = now_s - (samples[-1].timestamp_ns - det_snap.timestamp_ns) * 1e-9
             self.track_manager.update_detections(
                 screen_pts, sample_time,
                 sample_s=det_snap.timestamp_ns * 1e-9,
+                palm_size=palm if self.active_state_name == "play_sp" else None,
                 recovery_point=det_mapper.map_normalized(*hint) if hint is not None else None,
             )
             if self.active_state_name == "play_1v1":
@@ -367,6 +369,8 @@ class GameApp:
                 status = "HOLD"
         samples = getattr(self._landmarks_slot.get(), "calibration_samples", 0)
         detail = f"INDEX {status}  |  CALIBRATION {samples}"
+        if track and track.far:
+            detail += "  |  FAR"
         info = self.fonts.mono_small.render(detail, True, Colors.HERO_ACCENT_CYAN)
         self.screen.blit(info, info.get_rect(center=(p_rect.centerx, p_rect.y + self.scaler.px(39))))
 

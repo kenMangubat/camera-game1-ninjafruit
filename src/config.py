@@ -60,6 +60,14 @@ SWIPE_MAX_RECOVERY_SPEED = 32000.0
 SWIPE_MAX_LEAD_PX = 170.0
 SWIPE_TEMPLATE_MIN_SCORE = 0.72
 SWIPE_TEMPLATE_MIN_MARGIN = 0.08
+# Moving window that keeps a fast hand inside the landmark crop
+FOLLOW_MIN_SCORE = 0.45
+FOLLOW_MIN_GAIN = 0.06
+FOLLOW_MIN_SHIFT = 0.09  # fraction of the hand size
+FOLLOW_WINDOW = 1.45  # close-up side relative to the hand
+FOLLOW_RECENTER = 0.03  # largest drift correction per reading
+FOLLOW_TIMEOUT_S = 0.40
+FOLLOW_RETRY_NS = 45_000_000  # oldest frame still worth a second look
 SMOOTH_ALPHA_MIN = 0.52
 SMOOTH_ALPHA_MAX = 1.00
 SMOOTH_SPEED_LOW = 80.0
@@ -70,8 +78,11 @@ BLADE_TRAIL_MAX_AGE_S = 0.18
 TAIL_CIRCLE_SPACING_PX = 10.0
 TAIL_CIRCLE_LIFETIME_S = 0.17
 MAX_TAIL_CIRCLES = 48
+MAX_SAMPLE_LATENCY_S = 0.12
 
 BLADE_RADIUS = 6.0
+BLADE_BODY_RADIUS = 8.5
+BLADE_TRAIL_MIN_LENGTH_PX = 24.0  # shorter trails are only hand tremor
 MIN_SLICE_SPEED = 140.0
 DIVIDER_MARGIN_PX = 2.0
 

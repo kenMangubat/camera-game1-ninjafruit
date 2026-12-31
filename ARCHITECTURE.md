@@ -199,6 +199,8 @@ MediaPipe does **not** guarantee stable list ordering in `result.hand_landmarks`
    - Unmatched tracks expire after 140 ms. Fast single-hand swipes retain their cursor for up to 220 ms. Only real measurements advance dwell controls.
    - During calibration, `index_pose.py` learns the extended-index centroid from reliable 3D joints or a clear image projection. The seed poses and angle checks come from AI Finger Counter.
    - On single-hand detection gaps, `swipe_recovery.py` searches for the previous fingertip outline in the current frame. The renderer can use this location or bounded velocity prediction. The collision engine waits for a real endpoint within 120 ms and checks motion consistency before joining the segment. Capture timestamps determine speed, and render timestamps govern cursor expiry.
+   - In single-hand mode, `hand_follow.py` estimates how far the hand jumped on a thumbnail and shifts the frame by that amount before inference, so MediaPipe's prior-frame crop still contains the hand. After a miss it searches a close-up on the same frame. Landmarks are converted back to frame coordinates.
+   - `FingerTrack.trail_segments()` returns the visible blade, including its predicted part. The arena cuts any fruit it overlaps. Bombs respond only to measured swipe segments.
 3. **Speed-Adaptive Smoothing (Zero-Lag Swipes + Steady Button Hovering)**:
    - Compute instantaneous raw speed $v = \|\mathbf{p}_{\text{raw}} - \mathbf{p}_{\text{smooth}}\| / \Delta t$.
    - Blend smoothing factor $\alpha \in [0.42, 0.94]$ linearly as $v$ rises from `120 px/s` (steady hover: damps webcam micro-jitter on buttons) to `900 px/s` (fast slash: near-raw responsiveness):

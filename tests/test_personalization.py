@@ -45,19 +45,21 @@ def test_personal_training_full_session(monkeypatch, tmp_path):
         assert trainer.paused
         trainer.render(app.screen, app._effects_surf, 0)
         trainer.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
-        for idx, step in enumerate(STEPS):
+        for idx, step in enumerate(trainer.steps):
             trainer.wait = 0
             assert len(trainer.rows) == idx
-            if idx in (0, 10, 16, 20, 24, 45):
+            if idx in (0, 10, 16, 20, 24, 45, 46, 51):
                 trainer.render(app.screen, app._effects_surf, 0)
-            app.training_samples = list(gestures(step))
+            app.training_samples = [(*reading, .09 if step.far else .15) for reading in gestures(step)]
             trainer.update(1/30, 1, True)
             if idx == 9:
                 app.change_state("menu")
                 app.change_state("training")
                 assert len(trainer.rows) == 10 and app.profile is None
                 trainer.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
-        assert trainer.report["pose_leave_one_out_correct"] == 46
+        assert trainer.report["pose_leave_one_out_correct"] == 54
+        assert trainer.report["training"] == 42
+        assert trainer.report["validation"] == 12
         assert trainer.report["swipes_with_motion_pairs"] == 30
         assert trainer.report["after"]["curve_count"] == 2
         trainer.render(app.screen, app._effects_surf, 0)

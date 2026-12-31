@@ -47,7 +47,7 @@ Launch the game with this command on each run.
 | --- | --- |
 | Raise an index finger | Position the blade. Watch for the ring around your fingertip. |
 | Hold over PLAY or MENU | Select after one second. Brief detection gaps pause progress for up to 160 ms. MENU is at the top center during play. |
-| Swipe across fruit | Slice one or more fruits. Holding still won't cut them. |
+| Swipe across fruit | Slice one or more fruits. The glowing trail also cuts any fruit it touches. Holding still won't cut them, and only your fingertip's swipe can set off a bomb. |
 | `M` | Mute or restore audio |
 | `T` on the main menu | Open the personal finger trainer |
 | `F3` | Show frame rates, index tracking status and calibration sample count |
@@ -60,9 +60,12 @@ Try sweeping across three fruits near the top of their arcs to hear the combo ch
 
 From the main menu press **T**, or launch the trainer directly with `.venv\Scripts\python.exe main.py --train`. Keep one hand and its wrist visible at your normal playing distance. Press **Space** to begin.
 
-1. **10 holds** — Point inside each cyan ring until it fills. Follow the prompts to try different comfortable wrist and palm angles. Keep your index straight.
+1. **10 holds at your usual distance** — Point inside each cyan ring until it fills. Follow the prompts to try different comfortable wrist and palm angles. Keep your index straight. The trainer uses your apparent palm size as a reference.
 2. **6 fists** — Open your hand, then close it when prompted. Repeat with slightly different hand angles.
 3. **24 straight swipes and 6 curves** — Place the white dot inside START and follow the gold guide to END. Prompts 21–26 cover four arcs and two S-curves in both directions. Trace each curve smoothly in about one or two seconds. Pass through ring 1 and then ring 2. A straight shortcut or skipped ring triggers a retry. The last two rounds are quick and fast straight swipes.
+4. **8 holds farther back** — At prompt 47, face your palm toward the camera and move back until the palm-size meter reads **85% or less**. Stay at that distance for the last eight circles. The meter compares the visible width and length of your palm with the first holds. It estimates relative distance, so turning your wrist can also change the reading. Use **S** if you have limited room or the camera keeps losing your hand.
+
+Each new run varies the circle positions and swipe endpoints. The far circles stay closer to the center so you can reach them from farther away. Resuming a saved run keeps the same targets.
 
 Only fresh camera detections count. If tracking jumps, loses too many readings, or the gesture is too shaky, the same prompt returns with a retry cue. Keep your index straight throughout each swipe.
 
@@ -71,6 +74,7 @@ Only fresh camera detections count. If tracking jumps, loses too many readings, 
 | **Space** | Start, pause or resume a session |
 | **R** | Repeat the previous accepted gesture |
 | **N** while paused | Restart only the unfinished session |
+| **S** during the far holds | Finish with the first 46 gestures and discard any partial far holds |
 | **H** on the dashboard | Review the previous and proposed scores for each session. Use **Left/Right** for more pages and **H** or **Esc** to return. |
 | **B** on the dashboard | Preview the previous profile version. **Enter** restores it immediately and **Esc** cancels. Sessions remain available for training. |
 | **Enter** after a session | Return to the dashboard |
@@ -78,13 +82,15 @@ Only fresh camera detections count. If tracking jumps, loses too many readings, 
 
 #### How continuous training works
 
-Each complete session adds 46 valid gesture summaries. The trainer fits on 36 and permanently reserves 10 for evaluation (two holds, two fists, one arc, one S-curve and four straight swipes). The reserved positions rotate by session. Earlier sessions keep their original straight-swipe labels and evaluation split. All sessions contribute to future fits, even when a proposed profile is declined. Holds and swipes have equal influence on the pointing center. The trainer also adjusts hold smoothing, swipe recovery, detection timing and prediction.
+Each full session adds 54 gesture summaries. The trainer fits on 42 and permanently reserves 12 for evaluation (two usual holds, two far holds, two fists, one arc, one S-curve and four straight swipes). The reserved positions rotate by session. Earlier 46-gesture sessions and runs that skip far holds use 36 for fitting and 10 for evaluation. All sessions contribute to future fits, even when a proposed profile is declined. Holds and swipes have equal influence on the pointing center. The trainer also adjusts hold smoothing, swipe recovery, detection timing and prediction.
 
 The dashboard compares the previous settings with the candidate on the same reserved gestures.
 
 - **Balanced pose accuracy** averages the correct classification rates for holds, fists and swipes. **Pointing during swipes** measures how often the pose classifier recognizes a pointing finger during a completed swipe.
 - **Straight motion error** and **turn prediction error** compare prediction error with the error from predicting zero movement. Lower is better. Two-frame straight swipes count for pose checks but cannot measure prediction. A dash means the measurement was unavailable.
-- **Hold jitter** estimates cursor movement in pixels per frame by replaying the smoothing filter on steady holds. Lower is better. The replay uses the starting speed threshold and smoothing settings rounded to 0.01.
+- **Usual and far hold jitter** estimate cursor movement in pixels per frame by replaying the smoothing filters on steady holds. Lower is better. The usual filter replay uses the starting speed threshold and smoothing settings rounded to 0.01.
+
+The trainer learns a palm-size threshold and a smoothing radius from the distance exercises. It can apply them independently if far jitter improves by at least 0.05 pixels per frame on both the latest and combined evaluation sets and the other checks pass. **DISTANCE READY** on the dashboard means the active profile contains these settings. During single-player play, press **F3** and look for **FAR** to see when the filter is active. It dampens small movements and releases on a large move or two aligned steps. It cannot increase the camera frame rate or recover a hand that is too small for detection.
 
 The game checks the latest session separately as well as all reserved gestures together. It keeps the active settings on a tie, a regression, low pose accuracy, or insufficient evidence for a prediction change. An update needs a gain in balanced pose accuracy, a straight or turn error reduction of at least 0.01 percentage points, or at least 0.05 pixels less jitter per frame. If only the turn setting passes, the game can apply it independently to your existing profile. These checks estimate tracking quality. Fruit hits and timing changes during live play are not directly measured.
 
@@ -92,7 +98,7 @@ The game checks the latest session separately as well as all reserved gestures t
 
 The tracker uses palm size and index joint alignment to recognize a straight finger at different wrist angles. It checks 3D landmarks first and can use the camera projection when depth is unreliable. Implausible jumps of the fingertip relative to the hand count as missing readings. Keep the hand visible, since a hidden finger or motion blur can still interrupt detection.
 
-When measured motion changes direction, the game uses the validated turn setting to predict how far to move the displayed blade between camera readings. Profiles without a turn setting continue using their existing prediction. The displayed prediction cannot operate buttons or create extra cuts.
+When measured motion changes direction, the game uses the validated turn setting to predict how far to move the displayed blade between camera readings. Profiles without a turn setting continue using their existing prediction. The prediction also makes up for the camera's delay. It cannot operate buttons or set off bombs, but the visible trail cuts any fruit it touches. In single-player and menus, MediaPipe's view moves with your hand so that a fast swipe stays in sight.
 
 #### Local training files
 

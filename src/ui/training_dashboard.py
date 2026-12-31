@@ -4,7 +4,7 @@ from __future__ import annotations
 import pygame
 
 from src.ui.theme import Colors, FontBook, UIScaler, draw_glass_panel, draw_text_crisp
-from src.vision.personalization import STEPS, validation_indices
+from src.vision.personalization import ALL_STEPS, STEPS, validation_indices
 from src.vision.training_store import TrainingStore
 
 PAGE_SIZE = 7
@@ -52,7 +52,9 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
         text("Esc   Leave training", 640, 410, fonts.caption, SOFT, "center")
         return
     history = store.history
-    text("ACTIVE PROFILE", 1112, 95, fonts.eyebrow, SOFT, "midright")
+    active = store.versions[store.active-1]["profile"] if store.active else {}
+    heading = "ACTIVE PROFILE   /   DISTANCE READY" if active.get("far_threshold") else "ACTIVE PROFILE"
+    text(heading, 1112, 95, fonts.eyebrow, SOFT, "midright")
     text(_version(store.active), 1112, 123, fonts.quiz_prompt_sp, CYAN, "midright")
     rule(158)
 
@@ -92,10 +94,11 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
                  1112, 620, fonts.btn_compact, WHITE, "midright")
         return
 
-    valid = len(history) * len(STEPS)
+    valid = sum(item["trials"] for item in history)
+    held_out = sum(len(validation_indices(0)) + (2 if h["trials"] > len(STEPS) else 0) for h in history)
     total = valid + sum(item["retries"] for item in history)
     for i, (label, value) in enumerate((("SESSIONS", len(history)), ("ATTEMPTS", total),
-                                        ("VALID GESTURES", valid), ("HELD OUT", len(history)*len(validation_indices(0))))):
+                                        ("VALID GESTURES", valid), ("HELD OUT", held_out))):
         x = 168 + i * 245
         text(label, x, 193, fonts.eyebrow, SOFT)
         text(f"{value:,}", x, 229, fonts.hud_clock, WHITE)
@@ -105,12 +108,13 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
     if latest:
         text("Previous", 460, 306, fonts.caption, SOFT, "midright")
         text("Candidate", 598, 306, fonts.caption, SOFT, "midright")
-        for y, key, name in ((340, "pose", "Balanced pose accuracy"),
-                             (370, "swipe", "Pointing during swipes"),
-                             (400, "error", "Straight motion error"),
-                             (430, "curve_error", "Turn prediction error"),
-                             (460, "jitter", "Hold jitter per frame")):
-            display = _pixels if key == "jitter" else _percent
+        for y, key, name in ((336, "pose", "Balanced pose accuracy"),
+                             (362, "swipe", "Pointing during swipes"),
+                             (388, "error", "Straight motion error"),
+                             (414, "curve_error", "Turn prediction error"),
+                             (440, "jitter", "Usual hold jitter"),
+                             (466, "far_jitter", "Far hold jitter")):
+            display = _pixels if key.endswith("jitter") else _percent
             text(name, 168, y, fonts.btn_compact)
             text(display(latest["before"].get(key)), 460, y, fonts.btn_compact, SOFT, "midright")
             text(display(latest["after"].get(key)), 598, y, fonts.btn_compact, WHITE, "midright")
@@ -119,8 +123,8 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
              fonts.btn_compact, CYAN if latest["accepted"] else GOLD)
     else:
         text("Ready for the first session", 168, 355, fonts.quiz_choice_sp)
-        text("36 gestures train your profile.", 168, 402, fonts.quiz_choice_1v1, SOFT)
-        text("10 separate gestures check the result.", 168, 434, fonts.quiz_choice_1v1, SOFT)
+        text("42 gestures train your profile.", 168, 402, fonts.quiz_choice_1v1, SOFT)
+        text("12 separate gestures check the result.", 168, 434, fonts.quiz_choice_1v1, SOFT)
         if store.active:
             text("Your earlier profile is the starting point.", 168, 482, fonts.btn_compact, CYAN)
 
@@ -128,22 +132,24 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
     if report:
         text("SESSION COMPLETE", 677, 325, fonts.eyebrow, CYAN)
         text("Profile updated" if report["accepted"] else "Profile unchanged", 677, 368, fonts.quiz_prompt_sp)
-        text(f"46 saved gestures   /   {_retries(report['retries'])}", 677, 412)
+        text(f"{report['trials']} saved gestures   /   {_retries(report['retries'])}", 677, 412)
         text("Your next session builds on this data.", 677, 456, fonts.btn_compact, SOFT)
     else:
         text("GUIDED SESSION", 677, 325, fonts.eyebrow, CYAN)
-        text(f"{progress} / 46", 1085, 325, fonts.btn_compact, WHITE, "midright")
+        text(f"{progress} / {len(ALL_STEPS)}", 1085, 325, fonts.btn_compact, WHITE, "midright")
         block(677, 351, 408, 6, LINE)
         if progress:
-            block(677, 351, round(408*progress/len(STEPS)), 6, CYAN)
-        text("Keep one hand and your wrist in view.", 677, 393)
-        text("10 holds   /   6 fists   /   24 straight   /   6 curves", 677, 429, fonts.btn_compact, SOFT)
-        text(f"{_retries(retries)}   /   N   Restart this session", 677, 475, fonts.caption, SOFT)
+            block(677, 351, round(408*progress/len(ALL_STEPS)), 6, CYAN)
+        text("Keep your hand and wrist visible.", 677, 384)
+        text("10 holds   /   6 fists   /   24 straight   /   6 curves", 677, 416, fonts.btn_compact, SOFT)
+        text("Step back for 8 far holds at the end.", 677, 445, fonts.btn_compact, CYAN)
+        hint = "S   Finish without far holds" if progress >= len(STEPS) else "N   Restart this session"
+        text(f"{_retries(retries)}   /   {hint}", 677, 483, fonts.caption, SOFT)
 
     text(notice or "Only gesture measurements are saved on this PC. No photos or video.",
          640, 550, fonts.caption, GOLD if notice else SOFT, "center")
     rule(577)
-    start = "Retry save" if progress == len(STEPS) else "Resume" if progress else "Start"
+    start = "Retry save" if progress == len(ALL_STEPS) else "Resume" if progress else "Start"
     block(168, 597, 224, 50, GOLD)
     text("Enter   Dashboard" if report else f"Space   {start}", 280, 622, fonts.quiz_choice_1v1,
          (13, 26, 42), "center")

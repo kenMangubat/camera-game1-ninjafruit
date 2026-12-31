@@ -111,7 +111,7 @@ class PlaySPState(BaseState):
             elif primary is None:
                 swipes = []
 
-        self.arena.update(dt, swipes)
+        self.arena.update(dt, swipes, primary.trail_segments() if primary is not None else ())
 
         for _ in range(min(self.arena.last_sliced_count, 3)):
             self.app.audio.play_cut()

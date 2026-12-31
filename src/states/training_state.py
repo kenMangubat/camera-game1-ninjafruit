@@ -11,13 +11,15 @@ from src import config
 from src.states.base_state import BaseState
 from src.ui.theme import Colors, draw_glass_panel, draw_text_crisp
 from src.ui.training_dashboard import PAGE_SIZE, draw_dashboard
-from src.vision.personalization import STEPS, Recorder, checkpoint, save_progress
+from src.vision.distance import FAR_RATIO
+from src.vision.personalization import STEPS, Recorder, checkpoint, normal_size, save_progress, session_prompts
 from src.vision.training_store import TrainingStore
 
 
 class TrainingState(BaseState):
     def on_enter(self, **kwargs) -> None:
         self.session_id, self.rows, self.retries = checkpoint(config.FINGER_PROGRESS_PATH)
+        self.steps = session_prompts(self.session_id)
         self.paused = True
         self.report = None
         self.page = None
@@ -37,13 +39,21 @@ class TrainingState(BaseState):
     def _new_session(self) -> None:
         self.rows = []
         self.session_id = uuid4().hex
+        self.steps = session_prompts(self.session_id)
         self.retries = 0
         self._save()
 
     def _next(self) -> None:
         self.wait = 0.45
         self.cursor = None
-        self.recorder = Recorder(STEPS[len(self.rows)]) if len(self.rows) < len(STEPS) else None
+        self.span = None
+        self.reference = normal_size(self.rows[:10])
+        index = len(self.rows)
+        # Checkpoints captured before the distance feature lack a reference.
+        if index == len(self.steps) or (index >= len(STEPS) and not self.reference):
+            self.recorder = None
+        else:
+            self.recorder = Recorder(self.steps[index], self.reference)
 
     def _leave(self) -> None:
         if self.app.training_only:
@@ -87,6 +97,8 @@ class TrainingState(BaseState):
         elif self.report:
             if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 self.report = None
+        elif key == pygame.K_s and len(self.rows) >= len(STEPS) and self.recorder is not None:
+            self._finish(skip_distance=True)
         elif key == pygame.K_SPACE:
             self.paused = not self.paused
             self.error = ""
@@ -113,13 +125,14 @@ class TrainingState(BaseState):
             print(exc, flush=True)
             return False
 
-    def _finish(self) -> None:
+    def _finish(self, skip_distance: bool = False) -> None:
         self.paused = True
         # Persist an ID even for old, already-complete checkpoints.
         if not self._save():
             return
         try:
-            self.report = self.store.complete(self.session_id, self.rows, self.retries)
+            completed = self.rows[:len(STEPS)] if skip_distance else self.rows
+            self.report = self.store.complete(self.session_id, completed, self.retries)
         except (OSError, ValueError) as exc:
             self.error = str(exc) if isinstance(exc, ValueError) else "Save failed. Check the data folder and retry."
             print("Profile unchanged.", exc, flush=True)
@@ -142,11 +155,12 @@ class TrainingState(BaseState):
             self._finish()
             return
         self.wait = max(0, self.wait - dt)
-        for timestamp, pos, pose in self.app.training_samples:
+        for timestamp, pos, pose, palm in self.app.training_samples:
             self.cursor = pos
+            self.span = palm
             if self.wait:
                 continue
-            trial = self.recorder.add(timestamp, pos, pose)
+            trial = self.recorder.add(timestamp, pos, pose, palm)
             if self.recorder.rejection:
                 self.retries += 1
                 self._save()
@@ -157,7 +171,7 @@ class TrainingState(BaseState):
                 self.rows.append(trial)
                 self.last_action = time.monotonic()
                 self._save()
-                print(f"Accepted {len(self.rows)}/46 {self.recorder.prompt.kind}, "
+                print(f"Accepted {len(self.rows)}/{len(self.steps)} {self.recorder.prompt.kind}, "
                       f"{trial.frames} readings, {trial.misses} misses", flush=True)
                 self._next()
                 if self.recorder is None and not self.paused:
@@ -184,21 +198,37 @@ class TrainingState(BaseState):
             return
         p = self.recorder.prompt
         kind = {"hold": "Aim and hold", "fist": "Open hand, then fist", "swipe": "Swipe"}[p.kind]
-        if p.bend:
+        if p.far:
+            kind = "Far hold   /   Keep your palm facing the camera"
+        elif p.bend:
             kind = "Trace the S-curve" if p.waves == 2 else "Trace the arc"
         elif p.kind == "swipe":
             kind = ("Smooth", "Quick", "Fast")[(len(self.rows) - 16) // 10] + " swipe"
         elif p.kind == "hold":
-            kind = ("Hold naturally", "Hold with palm facing forward", "Tilt your hand left",
+            kind = ("Hold at your usual distance", "Hold with palm facing forward", "Tilt your hand left",
                     "Tilt your hand right", "Turn your palm slightly inward",
                     "Turn your palm slightly outward", "Angle your index sideways",
                     "Tilt your wrist slightly", "Try a different hand angle", "Hold naturally")[len(self.rows)]
         panel((260, 12, 760, 65))
-        label(f"{len(self.rows)+1:02} / 46     {kind}", 39, fonts.quiz_choice_sp)
+        label(f"{len(self.rows)+1:02} / {len(self.steps)}     {kind}", 39, fonts.quiz_choice_sp)
         pygame.draw.rect(screen, (48, 63, 84), sc.rect(pygame.Rect(300, 62, 680, 5)))
         if self.rows:
-            width = round(680 * len(self.rows) / len(STEPS))
+            width = round(680 * len(self.rows) / len(self.steps))
             pygame.draw.rect(screen, cyan, sc.rect(pygame.Rect(300, 62, width, 5)))
+
+        if p.far:
+            panel((342, 88, 596, 66))
+            ratio = self.span / self.reference if self.span else None
+            ready = ratio is not None and ratio <= FAR_RATIO
+            value = f"{ratio:.0%}" if ratio else "--"
+            label(f"Palm size   {value} of usual     /     Aim for {FAR_RATIO:.0%} or less",
+                  110, fonts.quiz_choice_1v1, cyan if ready else gold)
+            pygame.draw.rect(screen, (48, 63, 84), sc.rect(pygame.Rect(400, 132, 480, 6)))
+            if ratio:
+                fill = sc.rect(pygame.Rect(400, 132, round(480 * min(ratio, 1.2) / 1.2), 6))
+                pygame.draw.rect(screen, cyan if ready else gold, fill)
+            marker = 400 + 480 * FAR_RATIO / 1.2
+            pygame.draw.line(screen, white, sc.pt((marker, 128)), sc.pt((marker, 142)), sc.px(2))
 
         if p.end:
             a, b = pygame.Vector2(p.start), pygame.Vector2(p.end)
@@ -243,7 +273,17 @@ class TrainingState(BaseState):
         cue = self.recorder.message
         if self.wait:
             cue = self.recorder.rejection or ("Get ready" if not self.rows else "Saved! Get ready")
+        if p.far and not self.recorder.points and not self.recorder.rejection:
+            if not self.span:
+                cue = "Keep one hand and your wrist in view"
+            elif self.span > self.reference * FAR_RATIO:
+                cue = "Step back a little, then point at the circle"
+            else:
+                cue = "Stay there and point inside the circle"
         if self.app.tracker_error or self.app.camera_status.value == "disconnected":
             cue = "Camera unavailable. Close other webcam apps."
         label(cue, 636, fonts.quiz_prompt_sp, gold if self.recorder.armed else cyan)
-        label("Space   Pause     /     R   Redo previous     /     Esc   Save and exit", 679, fonts.caption)
+        controls = "Space   Pause     /     R   Redo previous     /     Esc   Save and exit"
+        if p.far:
+            controls += "     /     S   Finish without distance holds"
+        label(controls, 679, fonts.caption)

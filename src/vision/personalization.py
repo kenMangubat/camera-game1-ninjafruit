@@ -6,12 +6,14 @@ import json
 import logging
 from math import dist, hypot, isfinite, pi, sin, sqrt
 from pathlib import Path
+from random import Random
 from statistics import median
 from uuid import uuid4
 
 import numpy as np
 
 from src import config
+from src.vision.distance import FAR_RATIO, RADII, replay_far
 from src.vision.finger_tracks import smoothing_alpha, turning
 from src.vision.index_pose import Features, IndexPoseModel
 
@@ -25,6 +27,7 @@ class Prompt:
     end: Point | None = None
     bend: float = 0.0
     waves: int = 1
+    far: bool = False
 
     def point(self, t: float) -> Point:
         """Position on the same guide used for drawing and capture."""
@@ -39,8 +42,8 @@ class Prompt:
 
 def prompts() -> list[Prompt]:
     """Ten aiming trials, six open-to-fist transitions and thirty directed swipes."""
-    holds = [(640, 310), (640, 136), (330, 230), (950, 230), (360, 460),
-             (920, 460), (640, 425), (640, 136), (640, 530), (640, 310)]
+    holds = [(640, 310), (640, 172), (260, 212), (1020, 212), (285, 475),
+             (995, 475), (640, 510), (425, 165), (855, 165), (205, 350)]
     paths = [
         ((285, 340), (995, 340)), ((995, 340), (285, 340)),
         ((310, 185), (945, 500)), ((945, 500), (310, 185)),
@@ -60,6 +63,39 @@ def prompts() -> list[Prompt]:
 
 STEPS = prompts()
 CURVES = tuple(i for i, step in enumerate(STEPS) if step.bend)
+FAR_SPOTS = ((510, 350), (755, 250), (385, 355), (760, 460),
+             (515, 245), (885, 370), (485, 475), (765, 355))
+ALL_STEPS = STEPS + [Prompt("hold", p, far=True) for p in FAR_SPOTS]
+
+
+def session_prompts(session_id: str) -> list[Prompt]:
+    """Vary targets in reachable zones. Reopening a checkpoint replays its layout."""
+    rng = Random(int(session_id, 16))
+    steps = ALL_STEPS.copy()
+    steps[1:10] = rng.sample(steps[1:10], 9)
+    holds = []
+    for i, step in enumerate(steps):
+        if step.start is None:
+            continue
+        if step.far:
+            # Distant hands have a smaller reach on screen. Choose a clear
+            # location inside that central area, away from every earlier hold.
+            choices = [(rng.randint(380, 900), rng.randint(230, 490)) for _ in range(64)]
+            start = max(choices, key=lambda pt: min(dist(pt, old) for old in holds))
+            steps[i] = replace(step, start=start)
+            holds.append(start)
+            continue
+        # Shift both ends together to preserve speed, shape and direction.
+        dx = rng.randint(-45, 45) if step.end else rng.randint(-18, 18)
+        dy = rng.randint(-5, 5) if step.bend else rng.randint(-18, 18)
+        if step.end:
+            dy = min(dy, 524 - max(step.start[1], step.end[1]))
+        start = (step.start[0]+dx, step.start[1]+dy)
+        end = (step.end[0]+dx, step.end[1]+dy) if step.end else None
+        if not end:
+            holds.append(start)
+        steps[i] = replace(step, start=start, end=end)
+    return steps
 
 
 @dataclass(frozen=True)
@@ -77,6 +113,13 @@ class Trial:
     hold_rms: tuple[float, ...] = ()
     # On a curve xx/xy/yy summarize only predictions made during a turn.
     curve: bool = False
+    palm_size: float | None = None
+    far_rms: tuple[float, ...] = ()
+
+
+def normal_size(rows: list[Trial]) -> float | None:
+    sizes = [t.palm_size for t in rows if t.palm_size is not None]
+    return median(sizes) if len(sizes) >= 4 else None
 
 
 def _hold_replay(points: list[tuple[float, Point, Features]]) -> tuple[float, ...]:
@@ -120,8 +163,13 @@ def quality_issue(step: Prompt, t: Trial) -> str:
             or min(t.jitter, t.gap, t.xx, t.yy) < 0 or t.xy**2 > t.xx*t.yy*1.000001
             or not isinstance(t.hold_rms, (tuple, list)) or len(t.hold_rms) not in (0, 31)
             or type(t.curve) is not bool or (t.curve and not step.bend)
+            or (t.palm_size is not None and not .01 <= t.palm_size <= 1)
+            or not isinstance(t.far_rms, (tuple, list)) or len(t.far_rms) not in (0, len(RADII))
+            or not all(0 <= v <= 2000 for v in t.far_rms)
             or not all(0 <= v <= 2000 for v in t.hold_rms)):
         return "Invalid reading. Repeat this gesture"
+    if step.far and (not t.palm_size or not t.far_rms or not t.hold_rms):
+        return "Keep your palm and wrist visible"
     if t.curve and (t.frames < 5 or not t.xx or not t.yy):
         return "Trace the bend smoothly through both rings"
     if t.misses > t.frames or t.gap > (0.45 if step.end else 0.22):
@@ -141,13 +189,13 @@ def checkpoint(path: Path) -> tuple[str, list[Trial], int]:
     trials = []
     try:
         obj = json.loads(path.read_text(encoding="utf-8"))
-        if obj["version"] != 1 or len(obj["trials"]) > len(STEPS):
+        if obj["version"] != 1 or len(obj["trials"]) > len(ALL_STEPS):
             raise ValueError("unexpected training format")
         session_id = obj.get("id", uuid4().hex)
         retries = obj.get("retries", 0)
         if not valid_id(session_id) or type(retries) is not int or retries < 0:
             raise ValueError("invalid session")
-        for step, row in zip(STEPS, obj["trials"]):
+        for step, row in zip(ALL_STEPS, obj["trials"]):
             t = Trial(**row)
             if quality_issue(step, t):
                 break
@@ -177,6 +225,8 @@ class FingerProfile:
     recovery_s: float
     freshness_s: float = 0.05
     curve_lead: float | None = None
+    far_threshold: float | None = None
+    far_radius: int | None = None
 
     def save(self, path: Path, report: dict) -> None:
         write_json(path, {"version": 1, "profile": asdict(self), "report": report})
@@ -187,7 +237,10 @@ class FingerProfile:
         if (not _valid_pose(p.pointing) or not _valid_pose(p.folded)
                 or not 0.25 <= p.hold_alpha <= 0.55 or not 0.25 <= p.lead <= 1.0
                 or not 0.12 <= p.recovery_s <= 0.18 or not 0.05 <= p.freshness_s <= 0.12
-                or (p.curve_lead is not None and not 0.25 <= p.curve_lead <= 1.0)):
+                or (p.curve_lead is not None and not 0.25 <= p.curve_lead <= 1.0)
+                or (p.far_threshold is None) != (p.far_radius is None)
+                or (p.far_threshold is not None and
+                    (not .01 <= p.far_threshold <= 1 or p.far_radius not in RADII))):
             raise ValueError("invalid finger profile")
         return replace(p, pointing=tuple(p.pointing), folded=tuple(p.folded))
 
@@ -239,20 +292,22 @@ Groups = dict[str, list[Trial]]
 
 
 def _split(batches: list[list[Trial]]) -> tuple[Groups, Groups]:
-    train = {"hold": [], "fist": [], "swipe": []}
-    test = {"hold": [], "fist": [], "swipe": []}
+    train = {"hold": [], "fist": [], "swipe": [], "far": []}
+    test = {"hold": [], "fist": [], "swipe": [], "far": []}
     for number, trials in enumerate(batches):
-        if len(trials) != len(STEPS):
-            raise ValueError("Complete all 46 prompts before applying a profile.")
+        if len(trials) not in (len(STEPS), len(ALL_STEPS)):
+            raise ValueError("Complete the guided prompts before applying a profile.")
         reserved = validation_indices(number, all(trials[i].curve for i in CURVES))
-        for i, (step, t) in enumerate(zip(STEPS, trials)):
+        offset = len(STEPS) + number % 4
+        reserved += (offset, offset + 4)
+        for i, (step, t) in enumerate(zip(ALL_STEPS, trials)):
             try:
                 issue = quality_issue(step, t)
             except (TypeError, OverflowError):
                 issue = "Invalid reading"
             if issue:
                 raise ValueError(f"Session {number+1}, gesture {i+1} - {issue}")
-            (test if i in reserved else train)[step.kind].append(t)
+            (test if i in reserved else train)["far" if step.far else step.kind].append(t)
     return train, test
 
 
@@ -274,6 +329,7 @@ def _candidate(train: Groups, previous: FingerProfile | None) -> FingerProfile:
     return FingerProfile(
         pointing, folded, round(max(0.25, 0.52 / (1 + jitter / 24)), 2),
         lead, max(0.12, min(0.18, max(gap, 1.8 * cadence) + 0.015)), freshness, curve_lead,
+        previous.far_threshold if previous else None, previous.far_radius if previous else None,
     )
 
 
@@ -286,7 +342,8 @@ def _score(profile: FingerProfile | None, test: Groups) -> dict:
     centers = IndexPoseModel(profile).centers
     lead = profile.lead if profile else 0.58
     rates = {}
-    for kind, samples in test.items():
+    for kind in ("hold", "fist", "swipe"):
+        samples = test[kind]
         extended = kind != "fist"
         correct = sum((dist(t.pose, centers[True]) < dist(t.pose, centers[False])) == extended
                       for t in samples)
@@ -297,9 +354,17 @@ def _score(profile: FingerProfile | None, test: Groups) -> dict:
     curves = [t for t in test["swipe"] if t.curve and t.xx and t.yy]
     curve_lead = profile.curve_lead if profile and profile.curve_lead is not None else lead
     setting = round(100 * (profile.hold_alpha if profile else config.SMOOTH_ALPHA_MIN)) - 25
-    shake = [t.hold_rms[setting] for t in test["hold"] if t.hold_rms]
+
+    def jitter(t: Trial) -> float:
+        if (profile and profile.far_threshold and t.palm_size and t.far_rms
+                and t.palm_size <= profile.far_threshold):
+            return t.far_rms[RADII.index(profile.far_radius)]
+        return t.hold_rms[setting]
+
+    shake = [jitter(t) for t in test["hold"] if t.hold_rms]
     return {**rates, "pose": sum(rates.values()) / 3, "motion_count": len(motion),
             "jitter": median(shake) if shake else None,
+            "far_jitter": median(map(jitter, test["far"])) if test["far"] else None,
             "error": _motion_error(motion, lead), "curve_count": len(curves),
             "curve_error": _motion_error(curves, curve_lead)}
 
@@ -314,6 +379,8 @@ def _regression(before: dict, after: dict) -> str:
         return "Higher turn error"
     if after["jitter"] is not None and after["jitter"] > before["jitter"] + 0.01:
         return "Higher hold jitter"
+    if after["far_jitter"] is not None and after["far_jitter"] > before["far_jitter"] + 0.01:
+        return "Higher distance jitter"
     return ""
 
 
@@ -331,7 +398,21 @@ def _session_stats(trials: list[Trial]) -> dict:
             "missing_readings": sum(t.misses for t in trials),
             "pose_leave_one_out_correct": correct,
             "hold_jitter_px": round(median(t.jitter for t in trials[:10]), 2),
-            "swipes_with_motion_pairs": sum(t.xx > 0 for t in trials[16:])}
+            "swipes_with_motion_pairs": sum(t.xx > 0 for t in trials[16:len(STEPS)])}
+
+
+def _distance_candidate(train: Groups, base: FingerProfile | None) -> FingerProfile | None:
+    normal, far = normal_size(train["hold"]), normal_size(train["far"])
+    if not normal or not far or far > FAR_RATIO * normal:
+        return None
+    # Cover typical stationary scatter without delaying large displacements.
+    target = 1.5 * median(t.jitter for t in train["far"])
+    radius = min(RADII, key=lambda r: abs(r - target))
+    if base is None:
+        centers = IndexPoseModel().centers
+        base = FingerProfile(centers[True], centers[False], config.SMOOTH_ALPHA_MIN,
+                             .58, config.SWIPE_RECOVERY_S)
+    return replace(base, far_threshold=(normal + far) / 2, far_radius=radius)
 
 
 def fit_sessions(batches: list[list[Trial]], previous: FingerProfile | None) -> tuple[FingerProfile, dict]:
@@ -342,7 +423,8 @@ def fit_sessions(batches: list[list[Trial]], previous: FingerProfile | None) -> 
     candidate = _candidate(train, previous)
     before, after = _score(previous, test), _score(candidate, test)
     # A large archive must not hide a regression in the newest session.
-    recent = {k: rows[-(len(rows) // len(batches)):] for k, rows in test.items()}
+    recent = {k: rows[-(len(rows) // len(batches)):] for k, rows in test.items() if k != "far"}
+    recent["far"] = test["far"][-2:] if len(batches[-1]) == len(ALL_STEPS) else []
     old_recent, new_recent = _score(previous, recent), _score(candidate, recent)
     reason = _regression(before, after) or _regression(old_recent, new_recent)
     if not reason and min(after["pose"], new_recent["pose"]) < 0.85:
@@ -367,9 +449,22 @@ def fit_sessions(batches: list[list[Trial]], previous: FingerProfile | None) -> 
         if not _regression(old_recent, isolated_recent):
             candidate, after, new_recent = isolated, _score(isolated, test), isolated_recent
             turn_only, reason = True, ""
+    decision = reason or ("Improved turns only" if turn_only else "Improved on held-out gestures")
+    # A distance adjustment is independent of pose and motion fitting. It can
+    # pass even if an unrelated change to the regular profile was rejected.
+    distance = _distance_candidate(train, previous if reason else candidate) if recent["far"] else None
+    if distance:
+        checked, latest = _score(distance, test), _score(distance, recent)
+        if (not _regression(before, checked) and not _regression(old_recent, latest)
+                and min(checked["pose"], latest["pose"]) >= .85
+                and before["far_jitter"] - checked["far_jitter"] >= .05
+                and old_recent["far_jitter"] - latest["far_jitter"] >= .05
+                and (reason or checked["far_jitter"] <= after["far_jitter"])):
+            decision = "Improved distance only" if reason else "Improved distance and profile"
+            candidate, after, new_recent, reason = distance, checked, latest, ""
     report = _session_stats(batches[-1])
     report.update(before=before, after=after, recent_before=old_recent, recent_after=new_recent,
-                  accepted=not reason, reason=reason or ("Improved turns only" if turn_only else "Improved on held-out gestures"),
+                  accepted=not reason, reason=decision,
                   training=sum(map(len, train.values())), validation=sum(map(len, test.values())))
     return candidate, report
 
@@ -382,8 +477,10 @@ def fit(trials: list[Trial]) -> tuple[FingerProfile, dict]:
 class Recorder:
     """Accept one labeled gesture from fresh camera measurements only."""
 
-    def __init__(self, prompt: Prompt):
+    def __init__(self, prompt: Prompt, reference: float | None = None):
         self.prompt = prompt
+        self.reference = reference
+        self.sizes: list[float] = []
         self.armed = False
         self.gates_passed = 0
         self.points: list[tuple[float, Point, Features]] = []
@@ -393,7 +490,7 @@ class Recorder:
         self.rejection = ""
 
     def _reset(self, message: str) -> None:
-        self.__init__(self.prompt)
+        self.__init__(self.prompt, self.reference)
         self.message = message
 
     def _reject(self, message: str) -> None:
@@ -443,7 +540,8 @@ class Recorder:
             return self._summary()
         return None
 
-    def add(self, now: float, pos: Point | None, pose: Features | None) -> Trial | None:
+    def add(self, now: float, pos: Point | None, pose: Features | None,
+            palm_size: float | None = None) -> Trial | None:
         p = self.prompt
         self.rejection = ""
         if not isfinite(now) or (pos and not all(map(isfinite, pos))):
@@ -460,6 +558,10 @@ class Recorder:
             return None
         if p.end:
             return self._swipe(now, pos, pose)
+        if p.far and (not self.reference or not palm_size
+                      or palm_size > self.reference * (FAR_RATIO + (.05 if self.points else 0))):
+            self._reset("Step back a little with your palm facing the camera")
+            return None
         straight = pose[1] > 1.04 and pose[0] > 0.78
         if p.kind == "fist":
             if not self.armed:
@@ -475,6 +577,8 @@ class Recorder:
         elif not self.armed and (not straight or dist(pos, p.start) > 76):
             self._reset("Point inside the cyan circle")
             return None
+        if p.kind == "hold" and palm_size is not None and .01 <= palm_size <= 1:
+            self.sizes.append(palm_size)
         self.points.append((now, pos, pose))
         elapsed = now - self.points[0][0]
         self.message = "Hold your fist steady" if self.armed else "Hold your finger steady"
@@ -525,7 +629,13 @@ class Recorder:
             was_turning = turning(vx, vy, dx/dt, dy/dt, dt)
             vx, vy = 0.3*vx + 0.7*dx/dt, 0.3*vy + 0.7*dy/dt
         replay = _hold_replay(self.points) if self.prompt.kind == "hold" else ()
-        trial = Trial(pose, len(self.points), self.misses, jitter, gap, xx, xy, yy, replay, curve)
+        span = median(self.sizes) if len(self.sizes) >= 4 else None
+        if self.prompt.far and span and span > self.reference * FAR_RATIO:
+            self._reset("Step back a little, then try this spot again")
+            return None
+        far_rms = replay_far(self.points) if span else ()
+        trial = Trial(pose, len(self.points), self.misses, jitter, gap, xx, xy, yy, replay, curve,
+                      span, far_rms)
         issue = quality_issue(self.prompt, trial)
         if issue:
             self._reject(issue)

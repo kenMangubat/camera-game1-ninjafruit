@@ -13,6 +13,8 @@ from mediapipe.tasks.python import vision as mp_vision
 
 from src import config
 from src.vision.camera_thread import LatestFrameSlot
+from src.vision.distance import palm_span
+from src.vision.hand_follow import HandWindow
 from src.vision.index_pose import Features, plausible_tip
 from src.vision.personalization import FingerProfile
 from src.vision.swipe_recovery import SwipeRecovery
@@ -30,6 +32,7 @@ class LandmarksSnapshot:
     calibration_samples: int = 0
     pose_features: Features | None = None
     confirmed_from_ns: int | None = None
+    palm_size: float | None = None
 
 
 class LatestLandmarksSlot:
@@ -150,7 +153,7 @@ class HandTrackerThread(threading.Thread):
 
         last_frame_seq = 0
         recovery = SwipeRecovery(self._profile)
-        had_tip = False
+        window = HandWindow()
         fps_window_start = time.perf_counter()
         fps_frames = 0
 
@@ -168,7 +171,7 @@ class HandTrackerThread(threading.Thread):
                         pass
                     active_hands = desired_hands
                     recovery = SwipeRecovery(profile)
-                    had_tip = False
+                    window.reset()
                     landmarker = self._create_landmarker(active_hands)
 
                 frame = self._frame_slot.wait_for_new(last_frame_seq, timeout=0.1)
@@ -176,19 +179,30 @@ class HandTrackerThread(threading.Thread):
                     continue
                 last_frame_seq = frame.seq_id
 
-                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame.rgb_frame)
+                picture, box = frame.rgb_frame, (0, 0, frame.width, frame.height)
+                if active_hands == 1:
+                    picture, box = window.view(frame.rgb_frame, frame.timestamp_ns)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=picture)
                 now_ms = frame.timestamp_ns // 1_000_000
                 timestamp_ms = max(now_ms, self._last_timestamp_ms + 1)
                 self._last_timestamp_ms = timestamp_ms
 
                 result = landmarker.detect_for_video(mp_image, timestamp_ms)
-                # A fast swipe or sudden re-entry can leave the previous hand crop.
-                # Give the palm detector one immediate retry on this same frame if no newer frame is ready.
-                if (active_hands == 1 and had_tip and not result.hand_landmarks
+                # The hand can still outrun the view. Search close up once on this
+                # same frame, unless a newer frame is already waiting.
+                if (active_hands == 1 and window.just_lost and not result.hand_landmarks
                         and self._frame_slot.get() is frame
-                        and time.perf_counter_ns() - frame.timestamp_ns < 24_000_000):
+                        and time.perf_counter_ns() - frame.timestamp_ns < config.FOLLOW_RETRY_NS):
+                    picture, box = window.close_up(frame.rgb_frame)
+                    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=picture)
                     self._last_timestamp_ms += 1
                     result = landmarker.detect_for_video(mp_image, self._last_timestamp_ms)
+                if active_hands == 1:
+                    if result.hand_landmarks:
+                        window.to_frame(result.hand_landmarks[0], box, frame.width, frame.height)
+                        window.measured(frame.rgb_frame, result.hand_landmarks[0], box, frame.timestamp_ns)
+                    else:
+                        window.missed()
 
                 tips: list[tuple[float, float]] = []
                 if result.hand_landmarks:
@@ -199,10 +213,11 @@ class HandTrackerThread(threading.Thread):
 
                 recovered = None
                 pose = None
-                had_tip = bool(tips)
+                palm_size = None
                 if active_hands == 1:
                     if tips:
                         worlds = result.hand_world_landmarks
+                        palm_size = palm_span(result.hand_landmarks[0], frame.width, frame.height)
                         pose = recovery.observe(frame, result.hand_landmarks[0], worlds[0] if worlds else (),
                                                 self._calibrating.is_set())
                     else:
@@ -220,6 +235,7 @@ class HandTrackerThread(threading.Thread):
                         recovery_norm=recovered,
                         calibration_samples=recovery.pose.calibration_samples,
                         pose_features=pose,
+                        palm_size=palm_size,
                         confirmed_from_ns=recovery.confirmed_from_ns if tips else None,
                     )
                 )

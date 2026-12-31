@@ -270,7 +270,8 @@ def test_swipe_cuts_only_when_confirmed_after_two_missing_frames(monkeypatch):
         sp = app.active_state
         sp.calibration_gate.skip()
         sp.arena.spawner.until_wave = 99
-        sp.arena.targets = [Fruit((415, 360), (0, 0), kind="melon", gravity=0)]
+        # Beyond the predicted trail, so only the confirmed swipe can reach it.
+        sp.arena.targets = [Fruit((600, 360), (0, 0), kind="melon", gravity=0)]
         for i, x in enumerate([100, 270, None, None, 780], 1):
             now = i / 30
             tips = ((x / 1280, 0.5),) if x else ()

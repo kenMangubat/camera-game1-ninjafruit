@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from src.vision.personalization import (
-    STEPS, FingerProfile, Trial, fit_sessions, valid_id, write_json,
+    ALL_STEPS, STEPS, FingerProfile, Trial, fit_sessions, valid_id, write_json,
 )
 
 
@@ -54,6 +54,7 @@ class TrainingStore:
                 if (not valid_id(key) or key in seen or not isinstance(entry["date"], str)
                         or type(entry["retries"]) is not int or entry["retries"] < 0
                         or type(entry["accepted"]) is not bool or not isinstance(entry["reason"], str)
+                        or entry["trials"] not in (len(STEPS), len(ALL_STEPS))
                         or not 0 <= entry["result"] <= len(store.versions)):
                     raise ValueError("Invalid session record")
                 for score in (entry["before"], entry["after"]):
@@ -65,6 +66,8 @@ class TrainingStore:
                         raise ValueError("Invalid turn prediction score")
                     if score["jitter"] is not None and not 0 <= score["jitter"] <= 2000:
                         raise ValueError("Invalid jitter score")
+                    if score.get("far_jitter") is not None and not 0 <= score["far_jitter"] <= 2000:
+                        raise ValueError("Invalid distance jitter")
                 seen.add(key)
         except (KeyError, ValueError, TypeError, OverflowError) as exc:
             raise ValueError("Cannot read training history. Original file preserved.") from exc
@@ -90,13 +93,13 @@ class TrainingStore:
     def _batch_path(self, key: str) -> Path:
         return self.path.parent / f"{self.path.stem}_sessions" / f"{key}.json"
 
-    def _batch(self, key: str) -> list[Trial]:
+    def _batch(self, key: str, count: int) -> list[Trial]:
         try:
             data = _read(self._batch_path(key))
             if data["version"] != 1 or data["id"] != key:
                 raise ValueError("Session mismatch")
             rows = data["trials"]
-            if not isinstance(rows, list) or len(rows) != len(STEPS):
+            if not isinstance(rows, list) or len(rows) != count:
                 raise ValueError("Incomplete session")
             return [Trial(**row) for row in rows]
         except (KeyError, TypeError, OSError, ValueError, OverflowError) as exc:
@@ -108,7 +111,7 @@ class TrainingStore:
         for entry in self.history:
             if entry["id"] == key:
                 return entry  # Interrupted after commit but before clearing progress.
-        batches = [self._batch(item["id"]) for item in self.history]
+        batches = [self._batch(item["id"], item["trials"]) for item in self.history]
         candidate, report = fit_sessions([*batches, trials], self.profile)
         versions, active = self.versions, self.active
         if report["accepted"]:

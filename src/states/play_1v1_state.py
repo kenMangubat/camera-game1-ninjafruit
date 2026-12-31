@@ -129,7 +129,8 @@ class Play1v1State(BaseState):
                     track.reset_slice_segment()
                     track.tail_circles.clear()
             return
-        arena.update(dt, self.swipes[side] if has_new_det else None)
+        arena.update(dt, self.swipes[side] if has_new_det else None,
+                     track.trail_segments() if track else ())
         for _ in range(min(3, arena.last_sliced_count)):
             audio.play_cut()
         if arena.last_combo_count:

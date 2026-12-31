@@ -7,6 +7,7 @@ import math
 from typing import TYPE_CHECKING, Sequence
 
 from src import config
+from src.vision.distance import far_alpha
 
 if TYPE_CHECKING:
     from src.vision.personalization import FingerProfile
@@ -27,6 +28,14 @@ def turning(vx: float, vy: float, dx: float, dy: float, dt: float) -> bool:
         return False
     angle = max(0.015, min(0.16, 1.1 * dt))
     return -0.17 * old * new < vx*dx + vy*dy < math.cos(angle) * old * new
+
+
+TrailSegment = tuple[tuple[float, float], tuple[float, float], float]
+
+
+def blade_body_radius(strength: float) -> float:
+    """Half-thickness of the solid blade. Drawing and cutting share this shape."""
+    return 1.0 + config.BLADE_BODY_RADIUS * strength
 
 
 @dataclass
@@ -55,9 +64,14 @@ class FingerTrack:
     is_new: bool = True
     observed: bool = True
     turning: bool = False
+    palm_size: float | None = None
+    far: bool = False
+    steady: bool = False
+    raw_step: tuple[float, float] = (0., 0.)
     duel_side: int | None = None
     recovery_pos: tuple[float, float] | None = None
     last_sample_s: float = 0.0
+    latency_s: float = 0.0  # camera-to-game delay of the latest reading
     trail: deque[tuple[float, float, float]] = field(
         default_factory=lambda: deque(maxlen=config.BLADE_TRAIL_MAX_POINTS)
     )
@@ -76,6 +90,8 @@ class FingerTrack:
 
     def reset_slice_segment(self) -> None:
         self.turning = False
+        self.steady = False
+        self.raw_step = (0., 0.)
         self.prev_slice_pos = self.smooth_pos
         self.velocity = (0.0, 0.0)
         self.speed_px_s = 0.0
@@ -123,6 +139,46 @@ class FingerTrack:
             y += vy * lead
         self.display_pos = (max(0, min(config.SCREEN_WIDTH, x)), max(0, min(config.SCREEN_HEIGHT, y)))
         self.emit_tail_along_move(self.display_pos, dt)
+
+    def lead_display(self, elapsed: float, lead: float) -> None:
+        """Draw the blade where the finger should be now, not where the camera saw it.
+
+        The reading was already latency_s old on arrival, so include that delay.
+        """
+        x, y = self.smooth_pos
+        if not self.steady and self.speed_px_s > 95.0:
+            dx, dy = (v * lead * (self.latency_s + elapsed) for v in self.velocity)
+            reach = math.hypot(dx, dy)
+            scale = min(1.0, config.SWIPE_MAX_LEAD_PX / reach) if reach else 0.0
+            x += dx * scale
+            y += dy * scale
+        self.display_pos = (max(0.0, min(float(config.SCREEN_WIDTH), x)),
+                            max(0.0, min(float(config.SCREEN_HEIGHT), y)))
+
+    def blade_path(self) -> list[tuple[tuple[float, float], float]]:
+        """Visible blade from tail to fingertip as (point, strength from 0 to 1)."""
+        nodes: list[tuple[tuple[float, float], float]] = []
+        for orb in self.tail_circles:
+            if orb.base_radius <= 12.0 and abs(orb.vx) < 1e-3:
+                continue  # idle halo
+            life = 1.0 - orb.age / max(orb.lifetime, 1e-4)
+            if life > 0.02 and (not nodes or nodes[-1][0] != (orb.x, orb.y)):
+                nodes.append(((orb.x, orb.y), life))
+        head = self.display_pos or self.smooth_pos
+        if nodes and nodes[-1][0] == head:
+            nodes.pop()
+        nodes.append((head, 1.0))
+        last = max(1, len(nodes) - 1)
+        return [(point, i / last * life) for i, (point, life) in enumerate(nodes)]
+
+    def trail_segments(self) -> list[TrailSegment]:
+        """Pieces of the visible blade that can cut fruit, with their thickness."""
+        path = self.blade_path()
+        pairs = list(zip(path, path[1:]))
+        if sum(math.dist(a, b) for (a, _), (b, _) in pairs) < config.BLADE_TRAIL_MIN_LENGTH_PX:
+            return []
+        return [(a, b, blade_body_radius((f + g) / 2))
+                for (a, f), (b, g) in pairs if (f + g) / 2 > 0.03 and a != b]
 
     def advance_slice_segment(self) -> None:
         self.prev_slice_pos = self.smooth_pos
@@ -261,6 +317,8 @@ class FingerTrackManager:
         self._curve_lead = profile.curve_lead if profile and profile.curve_lead is not None else self._lead
         self._recovery_s = profile.recovery_s if profile else config.SWIPE_RECOVERY_S
         self.freshness_s = profile.freshness_s if profile else 0.05
+        self._far_threshold = profile.far_threshold if profile else None
+        self._far_radius = profile.far_radius if profile else None
 
     @property
     def smooth_speed_low(self) -> float:
@@ -309,6 +367,7 @@ class FingerTrackManager:
     def update_detections(
         self, screen_points: Sequence[tuple[float, float]], now_s: float,
         *, sample_s: float | None = None, recovery_point: tuple[float, float] | None = None,
+        palm_size: float | None = None,
     ) -> None:
         """Associate newly detected screen-space fingertips with active tracks."""
         # Measure velocity on the capture clock. Keep UI lifetime on the render
@@ -364,7 +423,23 @@ class FingerTrackManager:
             elapsed = max(1 / 120, sample_s - track.last_sample_s)
             speed = delta / elapsed
 
-            alpha = smoothing_alpha(speed, self._hold_alpha, self._smooth_speed_low)
+            # Smooth the scale estimate, never the timing of a fast swipe.
+            # Hysteresis keeps a rotating wrist from continually switching modes.
+            if self._single_hand_mode and self._far_threshold and palm_size:
+                track.palm_size = .7 * (track.palm_size or palm_size) + .3 * palm_size
+                threshold = self._far_threshold * (1.04 if track.far else 1.0)
+                track.far = track.palm_size <= threshold
+            else:
+                track.palm_size = None
+                track.far = False
+            if track.far:
+                movement = rx - track.raw_pos[0], ry - track.raw_pos[1]
+                alpha = far_alpha(delta, self._far_radius, track.raw_step, movement)
+                track.raw_step = movement
+            else:
+                alpha = smoothing_alpha(speed, self._hold_alpha, self._smooth_speed_low)
+                track.raw_step = (0., 0.)
+            track.steady = track.far and alpha < 1.
 
             track.raw_pos = (rx, ry)
             continuous = track.observed and track.last_seen_s == previous_det_s
@@ -381,7 +456,10 @@ class FingerTrackManager:
                     0.30 * track.velocity[1] + 0.70 * vy,
                 )
                 track.smooth_pos = (new_sx, new_sy)
-                track.display_pos = (new_sx, new_sy)
+                latency = now_s - sample_s
+                track.latency_s = latency if 0 <= latency <= config.MAX_SAMPLE_LATENCY_S else 0.0
+                track.speed_px_s = speed
+                track.lead_display(0.0, self._curve_lead if track.turning else self._lead)
                 track.emit_tail_along_move(track.display_pos, dt_det)
             else:
                 # Re-acquired after missed frame(s): snap cleanly without phantom swipe
@@ -395,7 +473,7 @@ class FingerTrackManager:
                 track._last_tail_emit_pos = (rx, ry)
                 track._prev_tail_dir_pos = None
 
-            track.speed_px_s = speed
+            track.speed_px_s = speed * alpha if track.far else speed
             track.observed = True
             track.recovery_pos = None
             track.last_seen_s = now_s
@@ -476,25 +554,14 @@ class FingerTrackManager:
 
             if dt > 0.0:
                 since_det = now_s - track.last_seen_s
-                # Smooth 60Hz velocity dead-reckoning between 30Hz camera frames (capped to 1 cam interval)
+                # Smooth 60Hz velocity dead-reckoning between camera frames
                 if not track.observed or since_det > self.freshness_s:
                     track.observed = False
                     if self._single_hand_mode:
                         track.predict_gap(since_det, dt)
-                elif 0.0 < since_det <= 0.038 and track.speed_px_s > 95.0:
-                    lead_dt = min(dt, 0.020)
-                    lead = self._curve_lead if track.turning else self._lead
-                    dx = track.velocity[0] * lead_dt * lead
-                    dy = track.velocity[1] * lead_dt * lead
-                    step_mag = math.hypot(dx, dy)
-                    if step_mag > 42.0:
-                        s = 42.0 / step_mag
-                        dx *= s
-                        dy *= s
-                    cur_dx, cur_dy = track.display_pos or track.smooth_pos
-                    pred_x = max(0.0, min(float(config.SCREEN_WIDTH), cur_dx + dx))
-                    pred_y = max(0.0, min(float(config.SCREEN_HEIGHT), cur_dy + dy))
-                    track.display_pos = (pred_x, pred_y)
+                elif not track.steady and since_det > 0.0 and track.speed_px_s > 95.0:
+                    # Keep moving until the next reading, however slow the camera is.
+                    track.lead_display(since_det, self._curve_lead if track.turning else self._lead)
                     track.emit_tail_along_move(track.display_pos, dt)
                 else:
                     track.emit_tail_along_move(track.display_pos or track.smooth_pos, 0.0)

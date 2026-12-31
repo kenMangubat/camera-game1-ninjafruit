@@ -9,7 +9,7 @@ from src.app import GameApp
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Orchard Blade")
-    parser.add_argument("--train", action="store_true", help="Open the 46-gesture webcam trainer")
+    parser.add_argument("--train", action="store_true", help="Open the guided webcam trainer")
     args = parser.parse_args()
     app = GameApp(initial_state="training" if args.train else "menu",
                   start_audio=not args.train,

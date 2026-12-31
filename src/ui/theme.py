@@ -12,6 +12,7 @@ import numpy as np
 import pygame
 
 from src import config
+from src.vision.finger_tracks import blade_body_radius
 
 if TYPE_CHECKING:
     from src.vision.finger_tracks import FingerTrack
@@ -521,33 +522,16 @@ def draw_blade_trail(
     scaler: UIScaler = IDENTITY_SCALER,
 ) -> None:
     """Render a bold, thick, continuous tapered glowing blade line trailing behind the fingertip."""
-    disp = track.display_pos or track.smooth_pos
-
-    nodes: list[tuple[tuple[int, int], float]] = []
-    for orb in track.tail_circles:
-        if orb.base_radius <= 12.0 and abs(orb.vx) < 1e-3:
-            continue
-        life = max(0.0, 1.0 - orb.age / max(orb.lifetime, 1e-4))
-        if life > 0.02:
-            nodes.append((scaler.pt((orb.x, orb.y)), life))
-
-    head_pt = scaler.pt(disp)
-    if not nodes or nodes[-1][0] != head_pt:
-        nodes.append((head_pt, 1.0))
-
-    clean: list[tuple[tuple[int, int], float]] = []
-    for pt, life in nodes:
-        if not clean or clean[-1][0] != pt:
-            clean.append((pt, life))
-        else:
-            clean[-1] = (pt, max(clean[-1][1], life))
+    path = [(scaler.pt(point), strength) for point, strength in track.blade_path()]
+    clean = [node for i, node in enumerate(path) if i + 1 == len(path) or node[0] != path[i + 1][0]]
+    head_pt = clean[-1][0]
 
     if len(clean) >= 2:
         m = len(clean)
         s = scaler.scale
 
         def _frac_at(idx: int) -> float:
-            return (idx / (m - 1)) * clean[idx][1]
+            return clean[idx][1]
 
         # Pass 1: Wide outer neon bloom (~36 px logical diameter at head)
         for i in range(m - 1):
@@ -566,8 +550,8 @@ def draw_blade_trail(
             f_mid = 0.5 * (f1 + f2)
             if f_mid <= 0.03:
                 continue
-            r1 = (1.0 + 8.5 * f1) * s
-            r2 = (1.0 + 8.5 * f2) * s
+            r1 = blade_body_radius(f1) * s
+            r2 = blade_body_radius(f2) * s
             a_mid = int(75 + 170 * (f_mid ** 0.8))
             _draw_thick_segment(trail_surf, (*glow_color, a_mid), clean[i][0], clean[i + 1][0], r1, r2)
 

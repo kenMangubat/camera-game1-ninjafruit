@@ -1,13 +1,14 @@
 """PlayerArena: bounded simulation with scoring, combos, 3 lives (SP & 1v1), and sub-states."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 import math
 import random
 
 import pygame
 
 from src import config
-from src.core.collision import Point, resolve_swipe_hits
+from src.core.collision import Point, resolve_swipe_hits, swept_segment_circle
 from src.core.entities import (
     Bomb,
     FloatingPopup,
@@ -107,8 +108,13 @@ class PlayerArena:
         self,
         dt: float,
         swipes: list[tuple[Point, Point, float]] | None,
+        trail: Sequence[tuple[Point, Point, float]] = (),
     ) -> None:
-        """Advance arena physics, slicing, scoring, and missed-fruit life loss."""
+        """Advance arena physics, slicing, scoring, and missed-fruit life loss.
+
+        trail is the visible blade. It cuts any fruit it touches. Only a measured
+        finger swipe can set off a bomb.
+        """
         self.last_sliced_count = 0
         self.last_combo_count = 0
         self.last_missed_count = 0
@@ -180,6 +186,20 @@ class PlayerArena:
                     break
             if self.sub_state == "quiz_paused":
                 break
+        if self.sub_state == "running":
+            for start, end, width in trail:
+                visible = self.viewport.clipline(start, end)
+                if not visible:
+                    continue
+                for target in self.targets:
+                    if not isinstance(target, Fruit) or target.sliced:
+                        continue
+                    hit, _, angle, _ = swept_segment_circle(
+                        *visible, target.pos, target.pos, target.radius, width)
+                    if hit:
+                        self._slice_fruit(target, angle)
+                        self.last_sliced_count += 1
+                        last_cut_pos = target.pos
         self.bomb_grace_s = max(0.0, self.bomb_grace_s - dt)
 
         # Award combo bonus (+10 per extra fruit once combo >= 3 within 0.22s window)
