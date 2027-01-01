@@ -60,7 +60,7 @@ Try sweeping across three fruits near the top of their arcs to hear the combo ch
 
 From the main menu press **T**, or launch the trainer directly with `.venv\Scripts\python.exe main.py --train`. Keep one hand and its wrist visible at your normal playing distance. Press **Space** to begin.
 
-1. **10 holds at your usual distance** — Point inside each cyan ring until it fills. Follow the prompts to try different comfortable wrist and palm angles. Keep your index straight. The trainer uses your apparent palm size as a reference.
+1. **10 holds at your usual distance** — Start with a comfortable pose. For the next nine holds, keep the white dot inside the ring and point your index in the direction of the gold arrow. Concentric rings mean point toward the camera lens. The ring turns cyan when your angle matches. Hold steady until the progress arc fills. The trainer uses your apparent palm size as a reference.
 2. **6 fists** — Open your hand, then close it when prompted. Repeat with slightly different hand angles.
 3. **24 straight swipes and 6 curves** — Place the white dot inside START and follow the gold guide to END. Prompts 21–26 cover four arcs and two S-curves in both directions. Trace each curve smoothly in about one or two seconds. Pass through ring 1 and then ring 2. A straight shortcut or skipped ring triggers a retry. The last two rounds are quick and fast straight swipes.
 4. **8 holds farther back** — At prompt 47, face your palm toward the camera and move back until the palm-size meter reads **85% or less**. Stay at that distance for the last eight circles. The meter compares the visible width and length of your palm with the first holds. It estimates relative distance, so turning your wrist can also change the reading. Use **S** if you have limited room or the camera keeps losing your hand.
@@ -72,6 +72,7 @@ Only fresh camera detections count. If tracking jumps, loses too many readings, 
 | Key | Action |
 | --- | --- |
 | **Space** | Start, pause or resume a session |
+| **A** during a directional hold | Use any comfortable pointing angle for this hold. It counts as a regular hold without a direction label. |
 | **R** | Repeat the previous accepted gesture |
 | **N** while paused | Restart only the unfinished session |
 | **S** during the far holds | Finish with the first 46 gestures and discard any partial far holds |
@@ -96,7 +97,9 @@ The game checks the latest session separately as well as all reserved gestures t
 
 #### Hand geometry and turns during play
 
-The tracker uses palm size and index joint alignment to recognize a straight finger at different wrist angles. It checks 3D landmarks first and can use the camera projection when depth is unreliable. Implausible jumps of the fingertip relative to the hand count as missing readings. Keep the hand visible, since a hidden finger or motion blur can still interrupt detection.
+The tracker uses palm size and 3D joint alignment to distinguish a finger aimed toward the lens from a fingertip that jumped back to a knuckle. In menus, training and single-player play, it can recheck a doubtful reading on a rotated close-up of the same frame. The wrist and knuckles must match the original hand. If the tip is still unreliable, a brief cursor preview can follow the last visible finger joint. That preview cannot cut fruit, press buttons or supply training samples.
+
+In dim rooms the tracker brightens shadows in its own camera feed. The background you see stays unchanged. Press **F3** to check tracking. **DIM** means shadow correction is active, **RECHECK** means the close-up confirmed the fingertip, and **TIP HOLD** means the tracker is waiting for a reliable reading. Keep your wrist visible and light the front of your hand if the tip is often hidden or blurred.
 
 When measured motion changes direction, the game uses the validated turn setting to predict how far to move the displayed blade between camera readings. Profiles without a turn setting continue using their existing prediction. The prediction also makes up for the camera's delay. It cannot operate buttons or set off bombs, but the visible trail cuts any fruit it touches. In single-player and menus, MediaPipe's view moves with your hand so that a fast swipe stays in sight.
 
@@ -137,3 +140,12 @@ The game draws its sprites at startup. To replace a sprite, put a transparent PN
 - [Architecture](ARCHITECTURE.md) covers the camera pipeline, collision math, and planned game states.
 - [UI design](UI_DESIGN.md) specifies the artwork, controls, and screen layouts.
 - [Implementation plan](TASKS.md) lists the build phases and acceptance checks.
+
+## License
+
+Orchard Blade is dual-licensed under either:
+
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
+
+at your option.

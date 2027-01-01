@@ -1,7 +1,7 @@
 """Learn which index poses are suitable for short-term image tracking."""
 from __future__ import annotations
 
-from math import cos, dist, isfinite, radians
+from math import cos, dist, hypot, isfinite, radians, sqrt
 from typing import Sequence
 
 Point = tuple[float, ...]
@@ -11,6 +11,58 @@ Features = tuple[float, float, float]
 # joints from AI Finger Counter's OPEN, PEACE, OTHER_PALM and FIST test poses.
 # Only skeleton measurements, no photos or dependency on the original project.
 JOINTS = (0, 5, 6, 7, 8, 9, 17)
+Axis = tuple[float, float, float]
+_DIAG = sqrt(.5)
+# The camera is already mirrored. Directions here match the player's screen.
+AIMS: dict[str, Axis] = {
+    "up": (0, -1, 0), "down": (0, 1, 0),
+    "left": (-1, 0, 0), "right": (1, 0, 0),
+    "up-left": (-_DIAG, -_DIAG, 0), "up-right": (_DIAG, -_DIAG, 0),
+    "down-left": (-_DIAG, _DIAG, 0), "down-right": (_DIAG, _DIAG, 0),
+    "toward camera": (0, 0, -1),
+}
+
+
+def matches_aim(axis: Axis | None, aim: str) -> bool:
+    if axis is None:
+        return False
+    x, y, z = axis
+    if aim == "toward camera":
+        return z <= -.60
+    dx, dy, _ = AIMS[aim]
+    # Allow some depth while keeping the projected heading near the arrow.
+    length = hypot(x, y)
+    return length > 0 and abs(z) < .8 and x*dx + y*dy >= cos(radians(30)) * length
+
+
+def joint_positions(hand, world, width: int, height: int):
+    """Pixel coordinates and depth in consistent units for one hand."""
+    image = [(hand[i].x * width, hand[i].y * height) for i in JOINTS]
+    xyz = [(world[i].x, world[i].y, world[i].z) for i in JOINTS] if len(world) == 21 else []
+    if any(v is None for p in xyz for v in p):
+        xyz = []
+    if not xyz or features(xyz) is None:
+        # Image landmark depth uses the width of the inference view as its unit.
+        xyz = [(x, y, (getattr(hand[i], "z", None) or 0.) * width) for i, (x, y) in zip(JOINTS, image)]
+        if not any(p[2] for p in xyz) or features(xyz) is None:
+            xyz = []
+    return image, xyz
+
+
+def index_axis(image: Sequence[Point], world: Sequence[Point]) -> Axis | None:
+    """Unit direction from the index knuckle to the tip, including foreshortening."""
+    points = world or image
+    values = features(points)
+    if values is None or values[0] < .84 or values[2] < .38:
+        return None
+    _, base, pip, dip, tip, _, _ = points
+    if not _straight(base, pip, dip, 135) or not _straight(pip, dip, tip, 125):
+        return None
+    vector = tuple(b-a for a, b in zip(base, tip))
+    length = hypot(*vector)
+    return (vector[0]/length, vector[1]/length, vector[2]/length if len(vector) == 3 else 0.)
+
+
 EXAMPLES = (
     (True, ((0, 0), (-138, -182), (-188, -253), (-218, -301), (-240, -344), (-88, -210), (23, -197))),
     (True, ((0, 0), (-89, -210), (-111, -297), (-126, -359), (-139, -401), (-31, -214), (60, -159))),

@@ -1,6 +1,7 @@
 """Guided, resumable local webcam training with the production camera pipeline."""
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import time
 from uuid import uuid4
@@ -12,6 +13,7 @@ from src.states.base_state import BaseState
 from src.ui.theme import Colors, draw_glass_panel, draw_text_crisp
 from src.ui.training_dashboard import PAGE_SIZE, draw_dashboard
 from src.vision.distance import FAR_RATIO
+from src.vision.index_pose import AIMS, matches_aim
 from src.vision.personalization import STEPS, Recorder, checkpoint, normal_size, save_progress, session_prompts
 from src.vision.training_store import TrainingStore
 
@@ -47,6 +49,7 @@ class TrainingState(BaseState):
         self.wait = 0.45
         self.cursor = None
         self.span = None
+        self.axis = None
         self.reference = normal_size(self.rows[:10])
         index = len(self.rows)
         # Checkpoints captured before the distance feature lack a reference.
@@ -99,6 +102,9 @@ class TrainingState(BaseState):
                 self.report = None
         elif key == pygame.K_s and len(self.rows) >= len(STEPS) and self.recorder is not None:
             self._finish(skip_distance=True)
+        elif key == pygame.K_a and not self.paused and self.recorder and self.recorder.prompt.aim:
+            # Accessible fallback for a hard-to-reach pose. No angle label is recorded.
+            self.recorder = Recorder(replace(self.recorder.prompt, aim=None), self.reference)
         elif key == pygame.K_SPACE:
             self.paused = not self.paused
             self.error = ""
@@ -155,12 +161,13 @@ class TrainingState(BaseState):
             self._finish()
             return
         self.wait = max(0, self.wait - dt)
-        for timestamp, pos, pose, palm in self.app.training_samples:
+        for timestamp, pos, pose, palm, axis in self.app.training_samples:
             self.cursor = pos
             self.span = palm
+            self.axis = axis
             if self.wait:
                 continue
-            trial = self.recorder.add(timestamp, pos, pose, palm)
+            trial = self.recorder.add(timestamp, pos, pose, palm, axis)
             if self.recorder.rejection:
                 self.retries += 1
                 self._save()
@@ -200,15 +207,14 @@ class TrainingState(BaseState):
         kind = {"hold": "Aim and hold", "fist": "Open hand, then fist", "swipe": "Swipe"}[p.kind]
         if p.far:
             kind = "Far hold   /   Keep your palm facing the camera"
+        elif p.aim:
+            kind = "Point toward the camera" if p.aim == "toward camera" else f"Point {p.aim}"
         elif p.bend:
             kind = "Trace the S-curve" if p.waves == 2 else "Trace the arc"
         elif p.kind == "swipe":
             kind = ("Smooth", "Quick", "Fast")[(len(self.rows) - 16) // 10] + " swipe"
         elif p.kind == "hold":
-            kind = ("Hold at your usual distance", "Hold with palm facing forward", "Tilt your hand left",
-                    "Tilt your hand right", "Turn your palm slightly inward",
-                    "Turn your palm slightly outward", "Angle your index sideways",
-                    "Tilt your wrist slightly", "Try a different hand angle", "Hold naturally")[len(self.rows)]
+            kind = "Hold at your usual distance" if not self.rows else "Hold at any angle"
         panel((260, 12, 760, 65))
         label(f"{len(self.rows)+1:02} / {len(self.steps)}     {kind}", 39, fonts.quiz_choice_sp)
         pygame.draw.rect(screen, (48, 63, 84), sc.rect(pygame.Rect(300, 62, 680, 5)))
@@ -258,13 +264,27 @@ class TrainingState(BaseState):
             label("END", p.end[1], fonts.btn_compact, gold, p.end[0])
         center = p.start or (640, 340)
         radius = 53 if p.kind == "hold" else 65
-        pygame.draw.circle(screen, cyan, sc.pt(center), sc.px(radius), sc.px(4))
+        target_color = gold if p.aim and not matches_aim(self.axis, p.aim) else cyan
+        pygame.draw.circle(screen, target_color, sc.pt(center), sc.px(radius), sc.px(4))
         if self.recorder.progress:
             r = radius + 7
             arc = pygame.Rect(center[0]-r, center[1]-r, 2*r, 2*r)
             pygame.draw.arc(screen, white, sc.rect(arc), math.pi/2,
                             math.pi/2 + math.tau*self.recorder.progress, sc.px(6))
-        label("START" if p.end else "HOLD" if p.start else "FIST", center[1], fonts.btn_compact, cyan, center[0])
+        if p.aim == "toward camera":
+            for ring in (17, 31):
+                pygame.draw.circle(screen, target_color, sc.pt(center), sc.px(ring), sc.px(3))
+            pygame.draw.circle(screen, target_color, sc.pt(center), sc.px(6))
+        elif p.aim:
+            direction = pygame.Vector2(AIMS[p.aim][:2])
+            c = pygame.Vector2(center)
+            head = c + 31 * direction
+            pygame.draw.line(screen, target_color, sc.pt(c-28*direction), sc.pt(head), sc.px(6))
+            for angle in (-40, 40):
+                pygame.draw.line(screen, target_color, sc.pt(head),
+                                 sc.pt(head-direction.rotate(angle)*22), sc.px(6))
+        else:
+            label("START" if p.end else "HOLD" if p.start else "FIST", center[1], fonts.btn_compact, cyan, center[0])
         if self.cursor:
             pygame.draw.circle(screen, (10, 20, 40), sc.pt(self.cursor), sc.px(14))
             pygame.draw.circle(screen, white, sc.pt(self.cursor), sc.px(10))
@@ -286,4 +306,6 @@ class TrainingState(BaseState):
         controls = "Space   Pause     /     R   Redo previous     /     Esc   Save and exit"
         if p.far:
             controls += "     /     S   Finish without distance holds"
+        elif p.aim:
+            controls += "     /     A   Use any angle"
         label(controls, 679, fonts.caption)

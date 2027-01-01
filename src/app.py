@@ -57,6 +57,9 @@ class GameApp:
         self.show_debug_fps: bool = False
         self.scaler: UIScaler = UIScaler()
         self._last_ar_rgb = None
+        self._icon_surface: pygame.Surface | None = self._load_app_icon()
+        if self._icon_surface is not None:
+            pygame.display.set_icon(self._icon_surface)
 
         self.screen = self._open_surface(start_fullscreen)
         pygame.display.set_caption(config.WINDOW_TITLE)
@@ -120,6 +123,16 @@ class GameApp:
             "game_over": GameOverState(self),
         }
 
+    @staticmethod
+    def _load_app_icon() -> pygame.Surface | None:
+        if not config.APP_ICON_PNG_PATH.exists():
+            return None
+        try:
+            raw = pygame.image.load(str(config.APP_ICON_PNG_PATH))
+            return pygame.transform.smoothscale(raw, (256, 256))
+        except pygame.error:
+            return None
+
     def _open_surface(self, fullscreen: bool) -> pygame.Surface:
         """Open a 1:1 native physical-pixel display surface (never bilinearly stretched by SCALED)."""
         is_dummy = os.environ.get("SDL_VIDEODRIVER") == "dummy"
@@ -135,6 +148,8 @@ class GameApp:
                         else (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
                     )
                 surf = pygame.display.set_mode(target_size, pygame.FULLSCREEN)
+                if self._icon_surface is not None:
+                    pygame.display.set_icon(self._icon_surface)
                 self.fullscreen = True
                 self.scaler = UIScaler.for_surface(*surf.get_size())
                 return surf
@@ -142,6 +157,8 @@ class GameApp:
                 pass
 
         surf = pygame.display.set_mode((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), 0)
+        if self._icon_surface is not None:
+            pygame.display.set_icon(self._icon_surface)
         self.fullscreen = False
         self.scaler = UIScaler.for_surface(*surf.get_size())
         return surf
@@ -303,16 +320,22 @@ class GameApp:
                 det_mapper.map_normalized(u, v) for (u, v) in det_snap.fingertips_norm
             ]
             hint = getattr(det_snap, "recovery_norm", None)
+            preview = getattr(det_snap, "preview_norm", None)
+            blocked = getattr(det_snap, "tip_blocked", False)
+            if blocked:
+                self._swipe_anchor = None
             palm = getattr(det_snap, "palm_size", None)
             if self.active_state_name == "training":
                 self.training_samples.append((det_snap.timestamp_ns * 1e-9,
                                               screen_pts[0] if screen_pts else None,
-                                              det_snap.pose_features, palm))
+                                              det_snap.pose_features, palm, det_snap.index_axis))
             sample_time = now_s - (samples[-1].timestamp_ns - det_snap.timestamp_ns) * 1e-9
             self.track_manager.update_detections(
                 screen_pts, sample_time,
                 sample_s=det_snap.timestamp_ns * 1e-9,
                 palm_size=palm if self.active_state_name == "play_sp" else None,
+                tip_blocked=blocked,
+                preview_point=det_mapper.map_normalized(*preview) if preview is not None else None,
                 recovery_point=det_mapper.map_normalized(*hint) if hint is not None else None,
             )
             if self.active_state_name == "play_1v1":
@@ -367,12 +390,37 @@ class GameApp:
                 status = "PREDICTING"
             else:
                 status = "HOLD"
-        samples = getattr(self._landmarks_slot.get(), "calibration_samples", 0)
-        detail = f"INDEX {status}  |  CALIBRATION {samples}"
+        reading = self._landmarks_slot.get()
+        if track and track.tip_blocked:
+            status = "TIP HOLD"
+        elif getattr(reading, "rechecked", False):
+            status = "RECHECK"
+        samples = getattr(reading, "calibration_samples", 0)
+        detail = f"INDEX {status}  |  CAL {samples}"
+        if getattr(reading, "low_light", False):
+            detail += "  |  DIM"
         if track and track.far:
             detail += "  |  FAR"
         info = self.fonts.mono_small.render(detail, True, Colors.HERO_ACCENT_CYAN)
         self.screen.blit(info, info.get_rect(center=(p_rect.centerx, p_rect.y + self.scaler.px(39))))
+
+    def _draw_camera_disconnected_banner(self) -> None:
+        sc = self.scaler
+        panel = draw_glass_panel(
+            self.screen,
+            pygame.Rect(config.SPLIT_X - 245, config.SCREEN_HEIGHT - 84, 490, 54),
+            fill=(28, 12, 18, 228),
+            border=(*Colors.ACCENT_DANGER, 200),
+            border_radius=27,
+            shadow=True,
+            scaler=sc,
+        )
+        cx, cy = panel.x + sc.px(26), panel.centery
+        pygame.draw.circle(self.screen, Colors.ACCENT_DANGER, (cx, cy), sc.px(6, minimum=4))
+        label = self.fonts.pill_label.render(
+            "Webcam Not Detected — Reconnecting...", True, Colors.TEXT_PRIMARY
+        )
+        self.screen.blit(label, (panel.x + sc.px(44), cy - label.get_height() // 2))
 
     def step(self, dt: float, now_s: float) -> None:
         """Advance one single frame (used by run() and headless integration tests)."""
@@ -417,6 +465,12 @@ class GameApp:
         self._effects_surf.fill((0, 0, 0, 0))
         if self.active_state is not None:
             self.active_state.render(self.screen, self._effects_surf, now_s)
+        if (
+            self._camera_thread is not None
+            and self.camera_status == CameraStatus.DISCONNECTED
+            and self.active_state_name not in ("menu", "training")
+        ):
+            self._draw_camera_disconnected_banner()
         if self.show_debug_fps:
             self._draw_debug_overlay()
         pygame.display.flip()

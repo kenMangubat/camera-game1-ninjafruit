@@ -15,7 +15,7 @@ import numpy as np
 from src import config
 from src.vision.distance import FAR_RATIO, RADII, replay_far
 from src.vision.finger_tracks import smoothing_alpha, turning
-from src.vision.index_pose import Features, IndexPoseModel
+from src.vision.index_pose import AIMS, Axis, Features, IndexPoseModel, matches_aim
 
 Point = tuple[float, float]
 
@@ -28,6 +28,7 @@ class Prompt:
     bend: float = 0.0
     waves: int = 1
     far: bool = False
+    aim: str | None = None
 
     def point(self, t: float) -> Point:
         """Position on the same guide used for drawing and capture."""
@@ -72,6 +73,12 @@ def session_prompts(session_id: str) -> list[Prompt]:
     """Vary targets in reachable zones. Reopening a checkpoint replays its layout."""
     rng = Random(int(session_id, 16))
     steps = ALL_STEPS.copy()
+    # Pair headings with reachable locations before shuffling. Keep a natural
+    # first hold and all existing checkpoint positions and validation indices.
+    headings = (None, "up", "up-left", "right", "down-left", "down-right",
+                "down", "toward camera", "up-right", "left")
+    for i, aim in enumerate(headings):
+        steps[i] = replace(steps[i], aim=aim)
     steps[1:10] = rng.sample(steps[1:10], 9)
     holds = []
     for i, step in enumerate(steps):
@@ -115,6 +122,7 @@ class Trial:
     curve: bool = False
     palm_size: float | None = None
     far_rms: tuple[float, ...] = ()
+    aim: str | None = None
 
 
 def normal_size(rows: list[Trial]) -> float | None:
@@ -163,6 +171,7 @@ def quality_issue(step: Prompt, t: Trial) -> str:
             or min(t.jitter, t.gap, t.xx, t.yy) < 0 or t.xy**2 > t.xx*t.yy*1.000001
             or not isinstance(t.hold_rms, (tuple, list)) or len(t.hold_rms) not in (0, 31)
             or type(t.curve) is not bool or (t.curve and not step.bend)
+            or (t.aim is not None and (t.aim not in AIMS or step.kind != "hold" or step.far))
             or (t.palm_size is not None and not .01 <= t.palm_size <= 1)
             or not isinstance(t.far_rms, (tuple, list)) or len(t.far_rms) not in (0, len(RADII))
             or not all(0 <= v <= 2000 for v in t.far_rms)
@@ -395,6 +404,7 @@ def _session_stats(trials: list[Trial]) -> dict:
             own = _center(group[:i] + group[i+1:])
             correct += dist(trial.pose, own) < dist(trial.pose, other_center)
     return {"trials": len(trials), "frames": sum(t.frames for t in trials),
+            "angles": len({t.aim for t in trials if t.aim}),
             "missing_readings": sum(t.misses for t in trials),
             "pose_leave_one_out_correct": correct,
             "hold_jitter_px": round(median(t.jitter for t in trials[:10]), 2),
@@ -541,7 +551,7 @@ class Recorder:
         return None
 
     def add(self, now: float, pos: Point | None, pose: Features | None,
-            palm_size: float | None = None) -> Trial | None:
+            palm_size: float | None = None, axis: Axis | None = None) -> Trial | None:
         p = self.prompt
         self.rejection = ""
         if not isfinite(now) or (pos and not all(map(isfinite, pos))):
@@ -558,6 +568,17 @@ class Recorder:
             return None
         if p.end:
             return self._swipe(now, pos, pose)
+        if p.aim and not matches_aim(axis, p.aim):
+            message = ("Point the tip toward the lens" if p.aim == "toward camera"
+                       else "Turn your index to match the arrow")
+            # A flicker at the edge of the angle range needn't restart a hold.
+            # Only measured, aligned frames contribute to the saved pose.
+            if self.points and now - self.points[-1][0] <= .10:
+                self.misses += 1
+                self.message = message
+            else:
+                self._reset(message)
+            return None
         if p.far and (not self.reference or not palm_size
                       or palm_size > self.reference * (FAR_RATIO + (.05 if self.points else 0))):
             self._reset("Step back a little with your palm facing the camera")
@@ -635,7 +656,7 @@ class Recorder:
             return None
         far_rms = replay_far(self.points) if span else ()
         trial = Trial(pose, len(self.points), self.misses, jitter, gap, xx, xy, yy, replay, curve,
-                      span, far_rms)
+                      span, far_rms, self.prompt.aim)
         issue = quality_issue(self.prompt, trial)
         if issue:
             self._reject(issue)

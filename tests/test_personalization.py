@@ -6,7 +6,7 @@ import pytest
 
 from src import config
 from src.app import GameApp
-from src.vision.index_pose import IndexPoseModel
+from src.vision.index_pose import AIMS, IndexPoseModel
 from src.vision.finger_tracks import FingerTrackManager
 from src.vision.personalization import (
     FingerProfile, Recorder, STEPS, Trial, fit, load_progress, save_progress,
@@ -50,7 +50,8 @@ def test_personal_training_full_session(monkeypatch, tmp_path):
             assert len(trainer.rows) == idx
             if idx in (0, 10, 16, 20, 24, 45, 46, 51):
                 trainer.render(app.screen, app._effects_surf, 0)
-            app.training_samples = [(*reading, .09 if step.far else .15) for reading in gestures(step)]
+            app.training_samples = [(*reading, .09 if step.far else .15, AIMS.get(step.aim))
+                                    for reading in gestures(step)]
             trainer.update(1/30, 1, True)
             if idx == 9:
                 app.change_state("menu")
@@ -59,6 +60,7 @@ def test_personal_training_full_session(monkeypatch, tmp_path):
                 trainer.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
         assert trainer.report["pose_leave_one_out_correct"] == 54
         assert trainer.report["training"] == 42
+        assert trainer.report["angles"] == 9
         assert trainer.report["validation"] == 12
         assert trainer.report["swipes_with_motion_pairs"] == 30
         assert trainer.report["after"]["curve_count"] == 2

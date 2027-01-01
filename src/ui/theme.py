@@ -19,9 +19,15 @@ if TYPE_CHECKING:
 
 
 def enable_windows_dpi_awareness() -> None:
-    """Prevent Windows DWM 125%/150% bitmap stretching so Pygame renders 1:1 physical pixels."""
+    """Prevent Windows DWM 125%/150% bitmap stretching and bind custom taskbar AppUserModelID."""
     if sys.platform != "win32":
         return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OrchardBlade.Game.1")
+    except Exception:
+        pass
     try:
         import ctypes
 

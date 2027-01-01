@@ -2,6 +2,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+build/
+dist/
 assets/models/*.task
 # Generated sounds can be rebuilt with scripts/setup_assets.py
 assets/sounds/*.wav

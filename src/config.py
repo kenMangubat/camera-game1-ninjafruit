@@ -2,19 +2,42 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+
+
+def resolve_app_dirs(
+    *,
+    frozen: bool | None = None,
+    executable: str | Path | None = None,
+    meipass: str | Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Return (root_dir, assets_dir, data_dir) for both source runs and PyInstaller .exe builds."""
+    is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    if is_frozen:
+        exe_path = Path(executable if executable is not None else sys.executable).resolve()
+        root_dir = exe_path.parent
+        bundle_raw = meipass if meipass is not None else getattr(sys, "_MEIPASS", None)
+        bundle_dir = Path(bundle_raw).resolve() if bundle_raw else root_dir
+        local_assets = root_dir / "assets"
+        assets_dir = local_assets if local_assets.exists() else (bundle_dir / "assets")
+        data_dir = root_dir / "data"
+        return root_dir, assets_dir, data_dir
+    root_dir = Path(__file__).resolve().parent.parent
+    return root_dir, root_dir / "assets", root_dir / "data"
+
 
 # ---------------------------------------------------------------------------
 # Project Paths
 # ---------------------------------------------------------------------------
-ROOT_DIR = Path(__file__).resolve().parent.parent
-ASSETS_DIR = ROOT_DIR / "assets"
+ROOT_DIR, ASSETS_DIR, DATA_DIR = resolve_app_dirs()
 MODELS_DIR = ASSETS_DIR / "models"
 FONTS_DIR = ASSETS_DIR / "fonts"
 IMAGES_DIR = ASSETS_DIR / "images"
 SOUNDS_DIR = ASSETS_DIR / "sounds"
-DATA_DIR = ROOT_DIR / "data"
 
 HAND_MODEL_PATH = MODELS_DIR / "hand_landmarker.task"
+APP_ICON_PNG_PATH = IMAGES_DIR / "app_icon.png"
+APP_ICON_ICO_PATH = IMAGES_DIR / "app_icon.ico"
 QUESTIONS_PATH = DATA_DIR / "questions.json"
 FINGER_PROFILE_PATH = DATA_DIR / "finger_profile.json"
 FINGER_PROGRESS_PATH = DATA_DIR / "finger_training.json"

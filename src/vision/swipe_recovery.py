@@ -9,7 +9,7 @@ import numpy as np
 
 from src import config
 from src.vision.camera_thread import FrameSnapshot
-from src.vision.index_pose import Features, IndexPoseModel, JOINTS
+from src.vision.index_pose import Features, IndexPoseModel, joint_positions
 from src.vision.personalization import FingerProfile
 
 
@@ -24,6 +24,12 @@ class SwipeRecovery:
         self._motion: deque[np.ndarray] = deque(maxlen=20)
         self.confirmed_from_ns: int | None = None
         self._max_gap = min(0.65, 6.5 * profile.freshness_s) if profile else config.SWIPE_DISPLAY_GRACE_S
+
+    def discard_anchor(self) -> None:
+        """Do not confirm a crossing through a known unreliable tip."""
+        self.anchor = None
+        self.confirmed_from_ns = None
+        self._motion.clear()
 
     @staticmethod
     def _thumbnail(frame: FrameSnapshot) -> np.ndarray:
@@ -71,8 +77,7 @@ class SwipeRecovery:
         if len(landmarks) != 21:
             self._motion.clear()
             return
-        xy = [(landmarks[i].x * frame.width, landmarks[i].y * frame.height) for i in JOINTS]
-        xyz = [(world[i].x, world[i].y, world[i].z) for i in JOINTS] if len(world) == 21 else []
+        xy, xyz = joint_positions(landmarks, world, frame.width, frame.height)
         sample, extended = self.pose.measure(xy, xyz, calibrating=calibrating)
         if extended:
             if previous and self._crossed(previous, frame, xy[4]):

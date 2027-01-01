@@ -133,7 +133,7 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
         text("SESSION COMPLETE", 677, 325, fonts.eyebrow, CYAN)
         text("Profile updated" if report["accepted"] else "Profile unchanged", 677, 368, fonts.quiz_prompt_sp)
         text(f"{report['trials']} saved gestures   /   {_retries(report['retries'])}", 677, 412)
-        text("Your next session builds on this data.", 677, 456, fonts.btn_compact, SOFT)
+        text(f"Pointing directions verified    {report['angles']} / 9", 677, 456, fonts.btn_compact, SOFT)
     else:
         text("GUIDED SESSION", 677, 325, fonts.eyebrow, CYAN)
         text(f"{progress} / {len(ALL_STEPS)}", 1085, 325, fonts.btn_compact, WHITE, "midright")
@@ -141,7 +141,7 @@ def draw_dashboard(screen: pygame.Surface, sc: UIScaler, fonts: FontBook,
         if progress:
             block(677, 351, round(408*progress/len(ALL_STEPS)), 6, CYAN)
         text("Keep your hand and wrist visible.", 677, 384)
-        text("10 holds   /   6 fists   /   24 straight   /   6 curves", 677, 416, fonts.btn_compact, SOFT)
+        text("10 holds with 9 directions   /   6 fists   /   30 swipes", 677, 416, fonts.btn_compact, SOFT)
         text("Step back for 8 far holds at the end.", 677, 445, fonts.btn_compact, CYAN)
         hint = "S   Finish without far holds" if progress >= len(STEPS) else "N   Restart this session"
         text(f"{_retries(retries)}   /   {hint}", 677, 483, fonts.caption, SOFT)

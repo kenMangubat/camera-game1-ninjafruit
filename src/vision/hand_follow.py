@@ -105,6 +105,8 @@ class HandWindow:
         for point in landmarks:
             point.x = (left + point.x * w) / width
             point.y = (top + point.y * h) / height
+            if getattr(point, "z", None) is not None:
+                point.z *= w / width
 
     def missed(self) -> None:
         """Note a frame without a hand."""

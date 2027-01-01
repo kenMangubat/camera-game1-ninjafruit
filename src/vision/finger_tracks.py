@@ -70,6 +70,7 @@ class FingerTrack:
     raw_step: tuple[float, float] = (0., 0.)
     duel_side: int | None = None
     recovery_pos: tuple[float, float] | None = None
+    tip_blocked: bool = False
     last_sample_s: float = 0.0
     latency_s: float = 0.0  # camera-to-game delay of the latest reading
     trail: deque[tuple[float, float, float]] = field(
@@ -104,7 +105,7 @@ class FingerTrack:
 
     def follows_motion(self, end: tuple[float, float], elapsed: float) -> bool:
         """Check direction and speed against the last measured movement."""
-        if elapsed <= 0:
+        if elapsed <= 0 or self.tip_blocked:
             return False
         dx, dy = end[0] - self.smooth_pos[0], end[1] - self.smooth_pos[1]
         length = math.hypot(dx, dy)
@@ -125,8 +126,8 @@ class FingerTrack:
         across = abs(dx * my - dy * mx) / length
         return 20 < along <= length and across < min(35, along * 0.35)
 
-    def predict_gap(self, elapsed: float, dt: float) -> None:
-        """Move the cursor briefly, leaving the collision endpoints untouched."""
+    def predict_gap(self, elapsed: float) -> None:
+        """Move only the cursor, leaving collision endpoints and trail untouched."""
         if elapsed > config.SWIPE_DISPLAY_GRACE_S:
             return
         x, y = self.smooth_pos
@@ -138,7 +139,6 @@ class FingerTrack:
             x += vx * lead
             y += vy * lead
         self.display_pos = (max(0, min(config.SCREEN_WIDTH, x)), max(0, min(config.SCREEN_HEIGHT, y)))
-        self.emit_tail_along_move(self.display_pos, dt)
 
     def lead_display(self, elapsed: float, lead: float) -> None:
         """Draw the blade where the finger should be now, not where the camera saw it.
@@ -164,7 +164,8 @@ class FingerTrack:
             life = 1.0 - orb.age / max(orb.lifetime, 1e-4)
             if life > 0.02 and (not nodes or nodes[-1][0] != (orb.x, orb.y)):
                 nodes.append(((orb.x, orb.y), life))
-        head = self.display_pos or self.smooth_pos
+        head = self.display_pos if self.observed else self._last_tail_emit_pos
+        head = head or self.smooth_pos
         if nodes and nodes[-1][0] == head:
             nodes.pop()
         nodes.append((head, 1.0))
@@ -173,6 +174,8 @@ class FingerTrack:
 
     def trail_segments(self) -> list[TrailSegment]:
         """Pieces of the visible blade that can cut fruit, with their thickness."""
+        if self.tip_blocked:
+            return []
         path = self.blade_path()
         pairs = list(zip(path, path[1:]))
         if sum(math.dist(a, b) for (a, _), (b, _) in pairs) < config.BLADE_TRAIL_MIN_LENGTH_PX:
@@ -367,7 +370,8 @@ class FingerTrackManager:
     def update_detections(
         self, screen_points: Sequence[tuple[float, float]], now_s: float,
         *, sample_s: float | None = None, recovery_point: tuple[float, float] | None = None,
-        palm_size: float | None = None,
+        palm_size: float | None = None, tip_blocked: bool = False,
+        preview_point: tuple[float, float] | None = None,
     ) -> None:
         """Associate newly detected screen-space fingertips with active tracks."""
         # Measure velocity on the capture clock. Keep UI lifetime on the render
@@ -475,6 +479,7 @@ class FingerTrackManager:
 
             track.speed_px_s = speed * alpha if track.far else speed
             track.observed = True
+            track.tip_blocked = False
             track.recovery_pos = None
             track.last_seen_s = now_s
             track.last_sample_s = sample_s
@@ -518,6 +523,13 @@ class FingerTrackManager:
             track.observed = False
             if self._single_hand_mode:
                 elapsed = sample_s - track.last_sample_s
+                if tip_blocked:
+                    track.tip_blocked = True
+                    track.reset_slice_segment()
+                    track.recovery_pos = preview_point
+                if track.tip_blocked:
+                    track.predict_gap(elapsed)
+                    continue
                 if recovery_point is not None:
                     delta = math.dist(track.smooth_pos, recovery_point)
                     # Reject remote lookalikes and reversals inconsistent with a fast swipe.
@@ -525,7 +537,7 @@ class FingerTrackManager:
                             (track.speed_px_s < config.SWIPE_MIN_SPEED
                              or track.follows_motion(recovery_point, elapsed))):
                         track.recovery_pos = recovery_point
-                track.predict_gap(elapsed, dt_det)
+                track.predict_gap(elapsed)
 
     def tick(self, now_s: float, dt: float = 0.0) -> None:
         """Expire stale tracks, advance 60Hz display prediction & animate circle tail orbs."""
@@ -558,7 +570,7 @@ class FingerTrackManager:
                 if not track.observed or since_det > self.freshness_s:
                     track.observed = False
                     if self._single_hand_mode:
-                        track.predict_gap(since_det, dt)
+                        track.predict_gap(since_det)
                 elif not track.steady and since_det > 0.0 and track.speed_px_s > 95.0:
                     # Keep moving until the next reading, however slow the camera is.
                     track.lead_display(since_det, self._curve_lead if track.turning else self._lead)
